@@ -19,11 +19,38 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # Full history so the ancestry check below can see main.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
+      # Release gate: only publish a tag that points at a commit already on
+      # main, and only when the tag name matches package.json's version.
+      # GITHUB_REF_NAME is set by the runner, not interpolated from the event.
+      - name: verify tag is on main and matches package.json
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            echo "::error::publish must run from a tag push, got ref type '${GITHUB_REF_TYPE}'"
+            exit 1
+          fi
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          tag_commit="$(git rev-parse "${GITHUB_REF}^{commit}")"
+          if ! git merge-base --is-ancestor "${tag_commit}" origin/main; then
+            echo "::error::tag ${GITHUB_REF_NAME} points at ${tag_commit}, which is not an ancestor of origin/main. Refusing to publish."
+            exit 1
+          fi
+          tag_version="${GITHUB_REF_NAME#v}"
+          pkg_version="$(node -p "require('./package.json').version")"
+          if [ "${tag_version}" != "${pkg_version}" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} (version ${tag_version}) does not match package.json version ${pkg_version}. Refusing to publish."
+            exit 1
+          fi
+          echo "tag ${GITHUB_REF_NAME} -> ${tag_commit} is on main and matches package.json ${pkg_version}"
       # Node 22's bundled npm predates full OIDC trusted-publishing support
       # (needs npm >= 11.5.1); the initial rollout of this workflow 404'd on
       # the actual publish PUT even though provenance signing succeeded.
