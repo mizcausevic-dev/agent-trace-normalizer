@@ -1,23 +1,49 @@
 name: publish
 
-# Publishes to npm via Trusted Publishing (OIDC) — no npm token or OTP
+# Publishes to npm via Trusted Publishing (OIDC). No npm token or OTP is
 # involved. Requires this exact repo + workflow file to be registered as a
 # Trusted Publisher on the npm package's "Publishing access" settings
 # (npmjs.com -> package -> Settings -> Trusted Publisher -> GitHub Actions).
 # npm CLI >= 11.5.1 auto-detects the GitHub Actions OIDC token when
 # id-token: write is granted; nothing else to configure here.
+#
+# Job graph and the reason for the split:
+#   verify (contents: read) runs the release gate, npm ci (dependency install
+#     scripts), lint, typecheck, tests and the build, packs the tarball once,
+#     writes its sha256 and uploads it as an artifact. No OIDC token exists in
+#     this job, so no dependency code can request one.
+#   publish (contents: read, id-token: write) never checks out source and never
+#     runs npm ci. It downloads the tarball, checks the sha256 and publishes that
+#     exact file with --ignore-scripts.
+#   verify-public (contents: read) polls npm until the published record carries
+#     the same sha512 integrity as the verified tarball and a provenance
+#     attestation.
+#   publish and release run in the `release` environment, whose deployment
+#     policy admits only v* tags.
+#   release (contents: write) creates the GitHub Release with notes taken from
+#     this version's CHANGELOG section, only after verify-public passes.
 on:
   push:
     tags:
       - "v*"
 
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PACKAGE_NAME: agent-trace-normalizer
+
 jobs:
-  publish:
-    name: build, verify, publish
+  verify:
+    name: gate, build, test, pack
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -27,7 +53,6 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "22"
-          registry-url: "https://registry.npmjs.org"
       # Release gate: only publish a tag that points at a commit already on
       # main, and only when the tag name matches package.json's version.
       # GITHUB_REF_NAME is set by the runner, not interpolated from the event.
@@ -51,14 +76,201 @@ jobs:
             exit 1
           fi
           echo "tag ${GITHUB_REF_NAME} -> ${tag_commit} is on main and matches package.json ${pkg_version}"
-      # Node 22's bundled npm predates full OIDC trusted-publishing support
-      # (needs npm >= 11.5.1); the initial rollout of this workflow 404'd on
-      # the actual publish PUT even though provenance signing succeeded.
-      - run: npm install -g npm@11.5.1 --ignore-scripts
+      # The GitHub Release body comes from this version's CHANGELOG section.
+      # Extracted here, before any dependency code runs, so a missing section
+      # stops the release before anything is published.
+      - name: extract release notes from CHANGELOG
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p release
+          awk -v want="${version}" '
+            /^## / {
+              if (found) exit
+              heading = $2
+              sub(/^v/, "", heading)
+              if (heading == want) { found = 1; next }
+            }
+            found { print }
+          ' CHANGELOG.md > release/release-notes.md
+          if ! grep -q '[^[:space:]]' release/release-notes.md; then
+            echo "::error::CHANGELOG.md has no non-empty '## v${version}' section. Add it (rename Unreleased) before tagging."
+            exit 1
+          fi
+          echo "release notes: $(wc -l < release/release-notes.md) lines from the '## v${version}' section"
       - run: npm ci
       - run: npm audit --audit-level=high
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run coverage
       - run: npm run build
-      - run: npm publish --provenance --access public
+      # Pack once. This tarball is the only thing the publish job sees.
+      # The inventory check fails on any path outside package.json's files
+      # allowlist (plus the files npm always includes).
+      - name: pack and inventory the release tarball
+        run: |
+          set -euo pipefail
+          npm pack --ignore-scripts --json --pack-destination release > pack.json
+          node -e '
+            const p = require("./package.json"), d = require("./pack.json");
+            const allowedFiles = ["package.json", "README.md", "LICENSE", "NOTICE", "tsconfig.json"];
+            const allowedDirs = ["dist/", "src/"];
+            if (d.length !== 1) { console.error("expected one packed tarball, got " + d.length); process.exit(1); }
+            const t = d[0];
+            if (t.name !== process.env.PACKAGE_NAME || t.name !== p.name || t.version !== p.version) {
+              console.error("pack name/version mismatch: " + t.name + "@" + t.version); process.exit(1);
+            }
+            const bad = t.files.map((f) => f.path).filter((f) => !allowedFiles.includes(f) && !allowedDirs.some((dir) => f.startsWith(dir)));
+            if (bad.length) { console.error("unexpected files in tarball:\n" + bad.join("\n")); process.exit(1); }
+            console.log("packed " + t.filename + ": " + t.files.length + " files, all inside the allowlist");
+          '
+          (cd release && sha256sum ./*.tgz > package.sha256 && sha256sum release-notes.md > notes.sha256)
+          cat release/package.sha256
+      - name: upload verified release materials
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-materials
+          path: release/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: publish tested tarball (OIDC)
+    needs: verify
+    # Deployment policy on this environment allows only v* tags.
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # No checkout and no npm ci in this job: the only third-party code that
+      # runs next to the OIDC token is the pinned actions and the npm CLI.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+      - name: download verified release materials
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-materials
+          path: release/
+      - name: check tarball integrity
+        run: |
+          set -euo pipefail
+          (cd release && sha256sum --check --strict package.sha256)
+          test -f "release/${PACKAGE_NAME}-${GITHUB_REF_NAME#v}.tgz"
+      # Node 22's bundled npm predates full OIDC trusted-publishing support
+      # (needs npm >= 11.5.1); the initial rollout of this workflow 404'd on
+      # the actual publish PUT even though provenance signing succeeded.
+      - name: install an OIDC-capable npm CLI
+        run: npm install -g npm@11.19.0 --ignore-scripts && npm --version
+      - name: publish with provenance
+        run: npm publish "./release/${PACKAGE_NAME}-${GITHUB_REF_NAME#v}.tgz" --provenance --access public --ignore-scripts
+
+  verify-public:
+    # Separate from publish so a slow npm propagation window can be retried
+    # with "Re-run failed jobs" without re-running npm publish (a version is
+    # immutable once published). Read-only: no id-token, no write scopes.
+    name: verify npm record (integrity, provenance)
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+      - name: download verified release materials
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-materials
+          path: release/
+      - name: check tarball integrity
+        run: |
+          set -euo pipefail
+          (cd release && sha256sum --check --strict package.sha256)
+          test -f "release/${PACKAGE_NAME}-${GITHUB_REF_NAME#v}.tgz"
+      - name: verify the public npm record and provenance
+        timeout-minutes: 15
+        run: |
+          # npm can take minutes to serve a new version record after publish.
+          # Poll with backoff for up to 10 minutes. Success requires the exact
+          # version record, the sha512 integrity of the tarball that passed the
+          # verify job, and a provenance attestation. A record that exists but
+          # names a different package, version or tarball fails immediately.
+          expected="${GITHUB_REF_NAME#v}"
+          deadline=$((SECONDS + 600))
+          delay=5
+          attempt=0
+          while :; do
+            attempt=$((attempt + 1))
+            status=$(curl -sS --max-time 15 -H 'Cache-Control: no-cache' \
+              -o published-package.json -w '%{http_code}' \
+              "https://registry.npmjs.org/${PACKAGE_NAME}/${expected}?check=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${attempt}") || status="curl-error"
+            result=1
+            if [ "$status" = "200" ]; then
+              EXPECTED="$expected" node -e '
+                const fs = require("fs"), crypto = require("crypto");
+                const d = JSON.parse(fs.readFileSync("published-package.json", "utf8"));
+                const name = process.env.PACKAGE_NAME, v = process.env.EXPECTED;
+                const b = fs.readFileSync(`release/${name}-${v}.tgz`);
+                const integrity = "sha512-" + crypto.createHash("sha512").update(b).digest("base64");
+                if (d.name !== name || d.version !== v || d.dist?.integrity !== integrity) process.exit(2);
+                process.exit(d.dist?.attestations?.provenance ? 0 : 1);
+              ' && result=0 || result=$?
+            fi
+            if [ "$result" = "0" ]; then
+              echo "npm published=${PACKAGE_NAME}@${expected} with matching tarball integrity and provenance (attempt ${attempt})"
+              exit 0
+            fi
+            if [ "$result" = "2" ]; then
+              echo "::error::npm record for ${PACKAGE_NAME}@${expected} does not match the verified tarball (name, version or integrity)"
+              exit 1
+            fi
+            remaining=$((deadline - SECONDS))
+            if [ "$remaining" -le 0 ]; then
+              echo "::error::npm did not report ${PACKAGE_NAME}@${expected} with provenance within 10 minutes (last HTTP status ${status}). Do not re-run npm publish; re-run this failed job."
+              exit 1
+            fi
+            if [ "$delay" -gt "$remaining" ]; then delay=$remaining; fi
+            echo "attempt ${attempt}: HTTP ${status}, record not ready; next check in ${delay}s (${remaining}s left)"
+            sleep "$delay"
+            delay=$((delay * 2))
+            if [ "$delay" -gt 60 ]; then delay=60; fi
+          done
+
+  release:
+    # Runs only after the public npm record is verified. A verification
+    # timeout blocks the Release; re-run the failed verify-public job instead.
+    name: create GitHub Release
+    needs: [verify, verify-public]
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: download verified release materials
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-materials
+          path: release/
+      - name: check release notes integrity
+        run: (cd release && sha256sum --check --strict notes.sha256)
+      - name: create the GitHub Release from the CHANGELOG section
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "::warning::GitHub Release ${GITHUB_REF_NAME} already exists; leaving it unchanged. Compare its notes with the CHANGELOG section by hand."
+            exit 0
+          fi
+          gh release create "${GITHUB_REF_NAME}" \
+            --verify-tag \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "${GITHUB_REF_NAME}" \
+            --notes-file release/release-notes.md
