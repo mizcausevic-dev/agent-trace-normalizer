@@ -68,6 +68,12 @@ All three are already included in `inputTokens`/`outputTokens`; they're broken o
 
 This is a real design point, not a formality: OpenAI's own `input_tokens`/`output_tokens` already include cached and reasoning tokens, but Anthropic's `input_tokens` and Bedrock's `inputTokens` do not, per each vendor's own docs (`total = cache_read + cache_creation + input_tokens`). This library adds the cache tokens back in for Anthropic and Bedrock so `inputTokens` means the same thing across every provider, matching the OpenTelemetry GenAI semantic convention this package targets. Versions before 0.3.0 passed Anthropic's and Bedrock's `input_tokens`/`inputTokens` straight through, undercounting total input on any cache-heavy request from those two providers, see [CHANGELOG](CHANGELOG.md).
 
+## Integrations
+
+### AgentInspect
+
+[AgentInspect](https://github.com/rajudandigam/agent-inspect) is maintained by [rajudandigam](https://github.com/rajudandigam). The field-mapping recipe in [examples/agent-inspect.md](examples/agent-inspect.md) was written at the maintainer's request and maps `normalize()` output to AgentInspect's `PersistedTokenUsage` for all four supported providers. It targets `agent-inspect@6.29.1`.
+
 ## License
 
 Apache-2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE). Copyright M Causevic.
