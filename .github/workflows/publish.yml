@@ -14,14 +14,19 @@ name: publish
 #     this job, so no dependency code can request one.
 #   rebuild (contents: read, no environment, no id-token) runs in parallel with
 #     verify on a separate runner: fresh checkout of the tag, npm ci, build,
-#     npm pack --ignore-scripts. It uploads only the tarball's sha256. npm pack
-#     writes fixed mtimes, normalized modes and a stable entry order, and tsc
-#     output is deterministic for a locked toolchain, so two clean builds of
-#     the same commit must produce the same bytes.
+#     npm pack --ignore-scripts. It passes only the tarball's file name and
+#     sha256 on as job outputs. npm pack writes fixed mtimes, normalized modes
+#     and a stable entry order, and tsc output is deterministic for a locked
+#     toolchain, so two clean builds of the same commit must produce the same
+#     bytes. Both builds use the exact Node version in env.NODE_VERSION.
 #   publish (contents: read, id-token: write) never checks out source and never
 #     runs npm ci. It needs verify and rebuild, downloads the tarball, checks
 #     its sha256, refuses to continue unless the rebuild sha256 is identical,
-#     and publishes that exact file with --ignore-scripts.
+#     then asks npm whether this exact version already exists. 404 publishes
+#     that exact file with --ignore-scripts; 200 with this tarball's integrity
+#     skips the publish (a re-run after npm accepted it); anything else fails.
+#
+# Re-run and failure guidance for maintainers: README.md, "Releasing".
 #   verify-public (contents: read) polls npm until the published record carries
 #     the same sha512 integrity as the verified tarball and a provenance
 #     attestation, then decodes the SLSA statement and requires it to name this
@@ -44,6 +49,10 @@ concurrency:
 
 env:
   PACKAGE_NAME: agent-trace-normalizer
+  # One exact Node version for every job, so verify and rebuild compile and
+  # pack with the same toolchain on every run. Update deliberately: take the
+  # newest 22.x from https://nodejs.org/dist/index.json.
+  NODE_VERSION: "22.24.0"
 
 jobs:
   verify:
@@ -60,7 +69,15 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: "22"
+          node-version: ${{ env.NODE_VERSION }}
+      - name: record the toolchain
+        run: |
+          set -euo pipefail
+          echo "node $(node --version), npm $(npm --version)"
+          if [ "$(node --version)" != "v${NODE_VERSION}" ]; then
+            echo "::error::setup-node gave $(node --version), expected v${NODE_VERSION}"
+            exit 1
+          fi
       # Release gate: only publish a tag that points at a commit already on
       # main, and only when the tag name matches package.json's version.
       # GITHUB_REF_NAME is set by the runner, not interpolated from the event.
@@ -144,21 +161,33 @@ jobs:
 
   rebuild:
     # Independent second build. Read-only, no environment, no id-token. It
-    # shares nothing with verify except the tag commit, and publishes nothing
-    # except a sha256. A difference means one of the two builds did not come
-    # from the tagged source plus the locked dependencies, so publish stops.
+    # shares nothing with verify except the tag commit, and hands publish
+    # nothing except the tarball's file name and sha256 (job outputs). A
+    # difference means one of the two builds did not come from the tagged
+    # source plus the locked dependencies, so publish stops.
     name: independent rebuild (sha256 only)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
+    outputs:
+      sha256: ${{ steps.hash.outputs.sha256 }}
+      tarball: ${{ steps.hash.outputs.tarball }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: "22"
+          node-version: ${{ env.NODE_VERSION }}
+      - name: record the toolchain
+        run: |
+          set -euo pipefail
+          echo "node $(node --version), npm $(npm --version)"
+          if [ "$(node --version)" != "v${NODE_VERSION}" ]; then
+            echo "::error::setup-node gave $(node --version), expected v${NODE_VERSION}"
+            exit 1
+          fi
       - name: confirm the checkout is the tag commit
         run: |
           set -euo pipefail
@@ -171,24 +200,31 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run build
       - name: pack and hash the rebuilt tarball
+        id: hash
         run: |
           set -euo pipefail
-          mkdir -p rebuild-out rebuild
+          mkdir -p rebuild-out
           npm pack --ignore-scripts --json --pack-destination rebuild-out > rebuild-pack.json
-          node -e '
+          want="${PACKAGE_NAME}-${GITHUB_REF_NAME#v}.tgz"
+          WANT="$want" node -e '
             const d = require("./rebuild-pack.json");
-            const want = `${process.env.PACKAGE_NAME}-${process.env.GITHUB_REF_NAME.replace(/^v/, "")}.tgz`;
-            if (d.length !== 1 || d[0].filename !== want) { console.error("expected exactly " + want + ", got " + d.map((t) => t.filename).join(", ")); process.exit(1); }
+            if (d.length !== 1 || d[0].filename !== process.env.WANT) { console.error("expected exactly " + process.env.WANT + ", got " + d.map((t) => t.filename).join(", ")); process.exit(1); }
           '
-          (cd rebuild-out && sha256sum ./*.tgz) > rebuild/package.sha256
-          cat rebuild/package.sha256
-      - name: upload the rebuild sha256
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: rebuild-sha256
-          path: rebuild/package.sha256
-          if-no-files-found: error
-          retention-days: 30
+          if [ "$(find rebuild-out -mindepth 1 | wc -l)" != "1" ] || [ ! -f "rebuild-out/${want}" ]; then
+            echo "::error::rebuild-out must hold exactly ${want}"
+            ls -la rebuild-out
+            exit 1
+          fi
+          sha256="$(sha256sum "rebuild-out/${want}" | cut -d' ' -f1)"
+          if ! [[ "${sha256}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::could not hash rebuild-out/${want}"
+            exit 1
+          fi
+          echo "rebuild ${want} sha256: ${sha256}"
+          {
+            echo "sha256=${sha256}"
+            echo "tarball=${want}"
+          } >> "$GITHUB_OUTPUT"
 
   publish:
     name: publish tested tarball (OIDC)
@@ -205,7 +241,7 @@ jobs:
       # runs next to the OIDC token is the pinned actions and the npm CLI.
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: "22"
+          node-version: ${{ env.NODE_VERSION }}
           registry-url: "https://registry.npmjs.org"
       - name: download verified release materials
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -217,42 +253,91 @@ jobs:
           set -euo pipefail
           (cd release && sha256sum --check --strict package.sha256)
           test -f "release/${PACKAGE_NAME}-${GITHUB_REF_NAME#v}.tgz"
-      - name: download the independent rebuild sha256
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: rebuild-sha256
-          path: rebuild/
       - name: require the rebuild to match the verified tarball
+        env:
+          # Job outputs reach the shell only through env, never through
+          # template expansion inside the script.
+          REBUILD_SHA256: ${{ needs.rebuild.outputs.sha256 }}
+          REBUILD_TARBALL: ${{ needs.rebuild.outputs.tarball }}
         run: |
-          # Both files are written by `sha256sum ./*.tgz` from a directory that
-          # holds exactly one tarball, so equal builds give byte-identical
-          # one-line files. Anything else stops the release before publish.
+          # Runs before any npm CLI is installed. A malformed or different
+          # rebuild hash stops the release here.
           set -euo pipefail
-          want="./${PACKAGE_NAME}-${GITHUB_REF_NAME#v}.tgz"
-          for f in release/package.sha256 rebuild/package.sha256; do
-            hash=""; file=""
-            read -r hash file < "$f" || true
-            if [ "$(wc -l < "$f")" != "1" ] || [ "${file#\*}" != "${want}" ] || ! [[ "${hash}" =~ ^[0-9a-f]{64}$ ]]; then
-              echo "::error::${f} must hold exactly one sha256 line for ${want}"
-              cat "$f"
-              exit 1
-            fi
-          done
-          read -r verified _ < release/package.sha256
-          read -r rebuilt _ < rebuild/package.sha256
+          want="${PACKAGE_NAME}-${GITHUB_REF_NAME#v}.tgz"
+          if [ "${REBUILD_TARBALL}" != "${want}" ]; then
+            echo "::error::rebuild packed '${REBUILD_TARBALL}', expected '${want}'. Not publishing."
+            exit 1
+          fi
+          if ! [[ "${REBUILD_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::rebuild sha256 output is not 64 lowercase hex characters: '${REBUILD_SHA256}'. Not publishing."
+            exit 1
+          fi
+          if [ "$(wc -l < release/package.sha256)" != "1" ]; then
+            echo "::error::release/package.sha256 must hold exactly one line"
+            exit 1
+          fi
+          read -r listed listed_file < release/package.sha256
+          verified="$(sha256sum "release/${want}" | cut -d' ' -f1)"
+          if [ "${listed_file#\*}" != "./${want}" ] || [ "${listed}" != "${verified}" ]; then
+            echo "::error::release/package.sha256 does not describe release/${want}"
+            exit 1
+          fi
           echo "verify  sha256: ${verified}"
-          echo "rebuild sha256: ${rebuilt}"
-          if [ "${verified}" != "${rebuilt}" ] || ! cmp -s release/package.sha256 rebuild/package.sha256; then
+          echo "rebuild sha256: ${REBUILD_SHA256}"
+          if [ "${verified}" != "${REBUILD_SHA256}" ]; then
             echo "::error::the independent rebuild does not reproduce the verified tarball. Not publishing."
             exit 1
           fi
           echo "independent rebuild reproduces the verified tarball byte for byte"
+      - name: check whether npm already serves this exact tarball
+        id: npm-state
+        run: |
+          # npm versions are immutable. If an earlier attempt of this run got
+          # the tarball accepted and then failed, "Re-run failed jobs" must not
+          # call npm publish again. Publish only when the exact version is
+          # absent (HTTP 404). Skip only when the published record names this
+          # package and version with this tarball's sha512 integrity. Any
+          # other answer fails the job. verify-public still checks integrity
+          # and that the provenance names this repository, workflow and tag.
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          status=$(curl -sS --max-time 15 -H 'Cache-Control: no-cache' \
+            -o existing-package.json -w '%{http_code}' \
+            "https://registry.npmjs.org/${PACKAGE_NAME}/${version}?check=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-publish") || status="curl-error"
+          case "$status" in
+            404)
+              echo "npm has no ${PACKAGE_NAME}@${version}; publishing."
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+              ;;
+            200)
+              if EXPECTED="$version" node -e '
+                const fs = require("fs"), crypto = require("crypto");
+                const name = process.env.PACKAGE_NAME, v = process.env.EXPECTED;
+                const d = JSON.parse(fs.readFileSync("existing-package.json", "utf8"));
+                const b = fs.readFileSync(`release/${name}-${v}.tgz`);
+                const integrity = "sha512-" + crypto.createHash("sha512").update(b).digest("base64");
+                process.exit(d.name === name && d.version === v && d.dist?.integrity === integrity ? 0 : 1);
+              '; then
+                echo "::notice::npm already serves ${PACKAGE_NAME}@${version} with this tarball's sha512 integrity. Skipping npm publish; verify-public still checks the public record and provenance."
+                echo "publish=false" >> "$GITHUB_OUTPUT"
+              else
+                echo "::error::npm already has ${PACKAGE_NAME}@${version}, but its name, version or integrity does not match the verified tarball. Not publishing."
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::Unexpected npm registry answer for ${PACKAGE_NAME}@${version} (HTTP ${status}). Not publishing."
+              exit 1
+              ;;
+          esac
       # Node 22's bundled npm predates full OIDC trusted-publishing support
       # (needs npm >= 11.5.1); the initial rollout of this workflow 404'd on
       # the actual publish PUT even though provenance signing succeeded.
       - name: install an OIDC-capable npm CLI
+        if: steps.npm-state.outputs.publish == 'true'
         run: npm install -g npm@11.19.0 --ignore-scripts && npm --version
       - name: publish with provenance
+        if: steps.npm-state.outputs.publish == 'true'
         run: npm publish "./release/${PACKAGE_NAME}-${GITHUB_REF_NAME#v}.tgz" --provenance --access public --ignore-scripts
 
   verify-public:
@@ -268,7 +353,7 @@ jobs:
     steps:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: "22"
+          node-version: ${{ env.NODE_VERSION }}
       - name: download verified release materials
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
