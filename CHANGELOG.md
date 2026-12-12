@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.3.0 — unreleased
+## v0.3.0 - 2026-12-12
 
 **Breaking: `inputTokens` changes value for Anthropic and Bedrock responses that report cache tokens.**
 
@@ -8,6 +8,7 @@ The OpenTelemetry GenAI semantic conventions say the total input token count MAY
 
 - Fix: Anthropic and Bedrock adapters now add `cache_read_input_tokens`/`cacheReadInputTokens` and `cache_creation_input_tokens`/`cacheWriteInputTokens` into `inputTokens`, matching the documented invariant and the OTel convention. `cacheReadTokens`/`cacheWriteTokens` are still broken out separately, unchanged.
 - **Every version from 0.2.0 through 0.2.2 undercounted `inputTokens` for any Anthropic or Bedrock response that used prompt caching.** On a cache-heavy request this is not a rounding error, a response with a small fresh-token count and a large cache-read count reported an `inputTokens` far below the real total. If you built cost/billing logic on top of `inputTokens` from those versions, cached Anthropic/Bedrock input was undercounted; re-run affected calculations after upgrading.
+- Worked example (from [examples/agent-inspect.md](examples/agent-inspect.md)): an Anthropic response with `input_tokens: 50`, `cache_read_input_tokens: 100000` and `cache_creation_input_tokens: 1500` normalized to `inputTokens: 50` before 0.3.0 and normalizes to `inputTokens: 101550` (`50 + 100000 + 1500`) on 0.3.0, from the same raw response.
 - Gemini's `candidatesTokenCount`/`thoughtsTokenCount` relationship is not stated in Google's public docs and is left unchanged pending a live API check; do not assume it follows the same pattern as Anthropic/Bedrock.
 - Added a golden-invariant test (`inputTokens >= cacheReadTokens + cacheWriteTokens`, `outputTokens >= reasoningTokens`) per provider so this class of bug fails a test, not just a doc mismatch.
 
@@ -27,13 +28,22 @@ Anthropic's Messages API and OpenAI's Responses/Agents usage report `input_token
 - Malformed JSON input no longer echoes a fragment of the raw file content in its error message.
 - A pretty-printed (multi-line) single JSON object is now accepted as input; previously only single-line objects, arrays, and JSONL were.
 
-**License change: AGPL-3.0-or-later -> Apache-2.0.**
+**Changed: license AGPL-3.0-or-later -> Apache-2.0.**
 
 `agent-trace-normalizer` has 0 downloads and no external contributors; the license change needed no third-party consent. Copyright is held by M Causevic individually, no IP assignment to Kinetic Gain LLC exists.
 
 - The normalizer is a ~200-line adapter layer with no moat to defend, its value is being easy to depend on. AGPL made that impossible in practice: a copyleft dependency in a server application is a blanket-ban for most engineering orgs regardless of how the analysis actually shakes out, since AGPL's network-interaction clause creates ambiguity most legal teams won't spend time resolving case by case.
 - **Published versions 0.1.0 through 0.2.2 remain AGPL-3.0-or-later.** A license grant already made can't be retracted; anyone depending on one of those versions keeps that license for that version. Every version from 0.3.0 onward is Apache-2.0.
 - `package.json`'s `files` array now includes `src` and `tsconfig.json` in addition to `dist`, closing an AGPL-era gap where the published tarball shipped compiled output with no corresponding source, moot under Apache-2.0 (no source-offer obligation), but source availability without hunting down a matching git tag is worth keeping regardless of license.
+- `NOTICE` and the README's License section name M Causevic as the copyright holder (#28 corrected an unreleased draft of this change that named Kinetic Gain LLC).
+
+**Other changes**
+
+- CLI: input files larger than 256 MB are now rejected with an error before they are read (a capacity ceiling for the operator's own input, not a security boundary).
+- CI: `npm run check:no-network` (`scripts/check-no-network.mjs`) fails the build if anything under `src/` imports a networking builtin, backing the "no network calls" statement in `SECURITY.md`.
+- CI: `ci.yml` and `publish.yml` install with `npm ci` against the committed lockfile instead of `npm install`, the publish workflow pins the npm CLI to 11.5.1, and `npm audit --audit-level=high` runs immediately after install in both workflows.
+- Dev dependencies: vitest and `@vitest/coverage-v8` bumped to 4.1.11 (GHSA-82fw-gwwq-j7x9), and an npm override pins `js-yaml` to `^4.3.2` (GHSA-2883-xcg3-v3hh). Release prep refreshed the lockfile with `npm audit fix` to clear the high and critical advisories `npm audit` reported against dev-only transitive dependencies (`brace-expansion`, `cross-spawn`, `source-map-js`, `vite`). No runtime dependencies were added; the package still has none.
+- Docs: [examples/agent-inspect.md](examples/agent-inspect.md), a field-mapping recipe from `normalize()` output to AgentInspect's `PersistedTokenUsage` for all four providers.
 
 ## v0.2.2 — 2026-09-11
 
