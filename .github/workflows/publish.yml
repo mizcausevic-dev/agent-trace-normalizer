@@ -12,12 +12,20 @@ name: publish
 #     scripts), lint, typecheck, tests and the build, packs the tarball once,
 #     writes its sha256 and uploads it as an artifact. No OIDC token exists in
 #     this job, so no dependency code can request one.
+#   rebuild (contents: read, no environment, no id-token) runs in parallel with
+#     verify on a separate runner: fresh checkout of the tag, npm ci, build,
+#     npm pack --ignore-scripts. It uploads only the tarball's sha256. npm pack
+#     writes fixed mtimes, normalized modes and a stable entry order, and tsc
+#     output is deterministic for a locked toolchain, so two clean builds of
+#     the same commit must produce the same bytes.
 #   publish (contents: read, id-token: write) never checks out source and never
-#     runs npm ci. It downloads the tarball, checks the sha256 and publishes that
-#     exact file with --ignore-scripts.
+#     runs npm ci. It needs verify and rebuild, downloads the tarball, checks
+#     its sha256, refuses to continue unless the rebuild sha256 is identical,
+#     and publishes that exact file with --ignore-scripts.
 #   verify-public (contents: read) polls npm until the published record carries
 #     the same sha512 integrity as the verified tarball and a provenance
-#     attestation.
+#     attestation, then decodes the SLSA statement and requires it to name this
+#     repository, this workflow file, this tag, this commit and this tarball.
 #   publish and release run in the `release` environment, whose deployment
 #     policy admits only v* tags.
 #   release (contents: write) creates the GitHub Release with notes taken from
@@ -134,9 +142,57 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  rebuild:
+    # Independent second build. Read-only, no environment, no id-token. It
+    # shares nothing with verify except the tag commit, and publishes nothing
+    # except a sha256. A difference means one of the two builds did not come
+    # from the tagged source plus the locked dependencies, so publish stops.
+    name: independent rebuild (sha256 only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+      - name: confirm the checkout is the tag commit
+        run: |
+          set -euo pipefail
+          head_commit="$(git rev-parse HEAD)"
+          if [ "${head_commit}" != "${GITHUB_SHA}" ]; then
+            echo "::error::rebuild checked out ${head_commit}, expected the tag commit ${GITHUB_SHA}"
+            exit 1
+          fi
+          echo "rebuild source: ${GITHUB_REF_NAME} -> ${head_commit}"
+      - run: npm ci
+      - run: npm run build
+      - name: pack and hash the rebuilt tarball
+        run: |
+          set -euo pipefail
+          mkdir -p rebuild-out rebuild
+          npm pack --ignore-scripts --json --pack-destination rebuild-out > rebuild-pack.json
+          node -e '
+            const d = require("./rebuild-pack.json");
+            const want = `${process.env.PACKAGE_NAME}-${process.env.GITHUB_REF_NAME.replace(/^v/, "")}.tgz`;
+            if (d.length !== 1 || d[0].filename !== want) { console.error("expected exactly " + want + ", got " + d.map((t) => t.filename).join(", ")); process.exit(1); }
+          '
+          (cd rebuild-out && sha256sum ./*.tgz) > rebuild/package.sha256
+          cat rebuild/package.sha256
+      - name: upload the rebuild sha256
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rebuild-sha256
+          path: rebuild/package.sha256
+          if-no-files-found: error
+          retention-days: 30
+
   publish:
     name: publish tested tarball (OIDC)
-    needs: verify
+    needs: [verify, rebuild]
     # Deployment policy on this environment allows only v* tags.
     environment: release
     runs-on: ubuntu-latest
@@ -161,6 +217,36 @@ jobs:
           set -euo pipefail
           (cd release && sha256sum --check --strict package.sha256)
           test -f "release/${PACKAGE_NAME}-${GITHUB_REF_NAME#v}.tgz"
+      - name: download the independent rebuild sha256
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: rebuild-sha256
+          path: rebuild/
+      - name: require the rebuild to match the verified tarball
+        run: |
+          # Both files are written by `sha256sum ./*.tgz` from a directory that
+          # holds exactly one tarball, so equal builds give byte-identical
+          # one-line files. Anything else stops the release before publish.
+          set -euo pipefail
+          want="./${PACKAGE_NAME}-${GITHUB_REF_NAME#v}.tgz"
+          for f in release/package.sha256 rebuild/package.sha256; do
+            hash=""; file=""
+            read -r hash file < "$f" || true
+            if [ "$(wc -l < "$f")" != "1" ] || [ "${file#\*}" != "${want}" ] || ! [[ "${hash}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::${f} must hold exactly one sha256 line for ${want}"
+              cat "$f"
+              exit 1
+            fi
+          done
+          read -r verified _ < release/package.sha256
+          read -r rebuilt _ < rebuild/package.sha256
+          echo "verify  sha256: ${verified}"
+          echo "rebuild sha256: ${rebuilt}"
+          if [ "${verified}" != "${rebuilt}" ] || ! cmp -s release/package.sha256 rebuild/package.sha256; then
+            echo "::error::the independent rebuild does not reproduce the verified tarball. Not publishing."
+            exit 1
+          fi
+          echo "independent rebuild reproduces the verified tarball byte for byte"
       # Node 22's bundled npm predates full OIDC trusted-publishing support
       # (needs npm >= 11.5.1); the initial rollout of this workflow 404'd on
       # the actual publish PUT even though provenance signing succeeded.
@@ -241,6 +327,74 @@ jobs:
             delay=$((delay * 2))
             if [ "$delay" -gt 60 ]; then delay=60; fi
           done
+      - name: verify the provenance names this repository, workflow, tag and commit
+        timeout-minutes: 5
+        run: |
+          # dist.attestations.provenance only says an attestation exists. Read
+          # the SLSA statement from the DSSE envelope and require it to name
+          # this repository, .github/workflows/publish.yml, this tag and this
+          # commit, with the verified tarball as its only subject. This reads
+          # the statement npm stores; it does not re-verify the Sigstore
+          # signature (npm checked it when it accepted the publish).
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          url=$(node -p 'require("./published-package.json").dist.attestations.url')
+          if [ "$url" != "https://registry.npmjs.org/-/npm/v1/attestations/${PACKAGE_NAME}@${version}" ]; then
+            echo "::error::Unexpected attestation URL in the npm record: ${url}"
+            exit 1
+          fi
+          fetched=""
+          for attempt in 1 2 3 4 5 6; do
+            status=$(curl -sS --max-time 15 -H 'Cache-Control: no-cache' \
+              -o attestations.json -w '%{http_code}' "$url") || status="curl-error"
+            if [ "$status" = "200" ]; then fetched=yes; break; fi
+            echo "attestation fetch attempt ${attempt}: HTTP ${status}; retrying in 10s"
+            sleep 10
+          done
+          if [ -z "$fetched" ]; then
+            echo "::error::Could not fetch ${url} (last HTTP status ${status}). Re-run this failed job."
+            exit 1
+          fi
+          EXPECTED_VERSION="$version" \
+          EXPECTED_REPOSITORY="https://github.com/mizcausevic-dev/agent-trace-normalizer" \
+          EXPECTED_WORKFLOW=".github/workflows/publish.yml" \
+          EXPECTED_REF="refs/tags/${GITHUB_REF_NAME}" \
+          EXPECTED_COMMIT="$GITHUB_SHA" \
+          node - <<'NODE'
+          const fs = require("fs"), crypto = require("crypto");
+          const env = process.env, name = env.PACKAGE_NAME, v = env.EXPECTED_VERSION;
+          const tgz = fs.readFileSync(`release/${name}-${v}.tgz`);
+          const sha512 = crypto.createHash("sha512").update(tgz).digest("hex");
+          const doc = JSON.parse(fs.readFileSync("attestations.json", "utf8"));
+          const slsa = (doc.attestations || []).filter((a) => a.predicateType === "https://slsa.dev/provenance/v1");
+          if (slsa.length !== 1) { console.log(`::error::Expected one SLSA v1 attestation, found ${slsa.length}`); process.exit(1); }
+          const dsse = slsa[0].bundle?.dsseEnvelope;
+          if (dsse?.payloadType !== "application/vnd.in-toto+json") { console.log("::error::DSSE payloadType is not application/vnd.in-toto+json"); process.exit(1); }
+          const st = JSON.parse(Buffer.from(dsse.payload, "base64").toString("utf8"));
+          const bd = st.predicate?.buildDefinition, wf = bd?.externalParameters?.workflow;
+          const subjects = st.subject || [];
+          const subject = subjects.length === 1 && subjects[0].name === `pkg:npm/${name}@${v}` ? subjects[0] : undefined;
+          const deps = (bd?.resolvedDependencies || []).filter((d) => d.uri === `git+${env.EXPECTED_REPOSITORY}@${env.EXPECTED_REF}`);
+          const dep = deps.length === 1 ? deps[0] : undefined;
+          const checks = [
+            ["statement type", st._type, "https://in-toto.io/Statement/v1"],
+            ["predicate type", st.predicateType, "https://slsa.dev/provenance/v1"],
+            ["build type", bd?.buildType, "https://slsa-framework.github.io/github-actions-buildtypes/workflow/v1"],
+            ["workflow repository", wf?.repository, env.EXPECTED_REPOSITORY],
+            ["workflow path", wf?.path, env.EXPECTED_WORKFLOW],
+            ["workflow ref", wf?.ref, env.EXPECTED_REF],
+            ["source commit", dep?.digest?.gitCommit, env.EXPECTED_COMMIT],
+            ["subject sha512", subject?.digest?.sha512, sha512],
+          ];
+          let failed = 0;
+          for (const [label, got, want] of checks) {
+            const ok = got === want;
+            if (!ok) failed++;
+            console.log(`${ok ? "ok  " : "FAIL"} ${label}: ${got === undefined ? "(missing)" : got}${ok ? "" : ` (expected ${want})`}`);
+          }
+          if (failed) { console.log(`::error::npm provenance for ${name}@${v} does not match this repository, workflow, tag, commit and tarball (${failed} field(s)).`); process.exit(1); }
+          console.log(`npm provenance for ${name}@${v} names ${env.EXPECTED_REPOSITORY} ${env.EXPECTED_WORKFLOW} at ${env.EXPECTED_REF} (${env.EXPECTED_COMMIT})`);
+          NODE
 
   release:
     # Runs only after the public npm record is verified. A verification
