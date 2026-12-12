@@ -72,7 +72,7 @@ This is a real design point, not a formality: OpenAI's own `input_tokens`/`outpu
 
 ### AgentInspect
 
-[AgentInspect](https://github.com/rajudandigam/agent-inspect) is maintained by [rajudandigam](https://github.com/rajudandigam). The field-mapping recipe in [examples/agent-inspect.md](examples/agent-inspect.md) was written at the maintainer's request and maps `normalize()` output to AgentInspect's `PersistedTokenUsage` for all four supported providers. It targets `agent-inspect@6.29.1`.
+[AgentInspect](https://github.com/rajudandigam/agent-inspect) is maintained by [rajudandigam](https://github.com/rajudandigam). The field-mapping recipe in [examples/agent-inspect.md](examples/agent-inspect.md) was written at the request of the AgentInspect project and maps `normalize()` output to AgentInspect's `PersistedTokenUsage` for all four supported providers. It targets `agent-inspect@6.29.1`.
 
 ## License
 
