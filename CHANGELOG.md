@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+CI and release-path hardening. No change to the published library or CLI.
+
+- CI: every action in `.github/workflows/*.yml` (`actions/checkout`, `actions/setup-node`, `github/codeql-action`) is pinned to a full commit SHA with a trailing `# vX.Y.Z` comment, on the same major versions as before. Dependabot's `github-actions` ecosystem keeps proposing updates against the pinned SHAs.
+- CI: every `actions/checkout` step sets `persist-credentials: false`. No workflow pushes, so the job token is no longer left in `.git/config` for later steps.
+- Release: `publish.yml` now refuses to publish unless the pushed tag's commit is an ancestor of `origin/main` and the tag name without its leading `v` equals `package.json`'s `version`. Each failure prints a `::error::` line naming the mismatch. Checkout uses `fetch-depth: 0` and the step fetches `main` explicitly before the check.
+- Dev dependencies: `vitest` and `@vitest/coverage-v8` move to `^4.1.12`, clearing GHSA-qxg6-89mg-rqv8 and GHSA-xp26-3454-mjgp in `@vitest/mocker` (fixed in 4.1.12). `npm audit fix` could not apply this on its own: `vitest` pins `@vitest/mocker` to an exact version, and `vitest` and `@vitest/coverage-v8` each declare the other as an exact-version peer, so neither could move alone. Both were bumped in one install. Dev-only; the published tarball has no runtime dependencies.
+
 ## v0.3.0 - 2026-12-12
 
 **Breaking: `inputTokens` changes value for Anthropic and Bedrock responses that report cache tokens.**
