@@ -13,7 +13,7 @@ name: publish
 #     writes its sha256 and uploads it as an artifact. No OIDC token exists in
 #     this job, so no dependency code can request one.
 #   rebuild (contents: read, no environment, no id-token) runs in parallel with
-#     verify on a separate runner: fresh checkout of the tag, npm ci, build,
+#     verify on a separate runner: fresh checkout of the tag, npm ci --ignore-scripts, build,
 #     npm pack --ignore-scripts. It passes only the tarball's file name and
 #     sha256 on as job outputs. npm pack writes fixed mtimes, normalized modes
 #     and a stable entry order, and tsc output is deterministic for a locked
@@ -269,7 +269,7 @@ jobs:
             exit 1
           fi
           if ! [[ "${REBUILD_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "::error::rebuild sha256 output is not 64 lowercase hex characters: '${REBUILD_SHA256}'. Not publishing."
+            echo "::error::rebuild sha256 output is not 64 lowercase hex characters (length ${#REBUILD_SHA256}). Not publishing."
             exit 1
           fi
           if [ "$(wc -l < release/package.sha256)" != "1" ]; then
