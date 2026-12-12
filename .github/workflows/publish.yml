@@ -168,7 +168,7 @@ jobs:
             exit 1
           fi
           echo "rebuild source: ${GITHUB_REF_NAME} -> ${head_commit}"
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npm run build
       - name: pack and hash the rebuilt tarball
         run: |
