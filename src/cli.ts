@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-import { readFileSync, writeFileSync, statSync } from "node:fs";
+import { readFileSync, writeFileSync, statSync, lstatSync, renameSync, unlinkSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { normalizeMany } from "./normalize.js";
@@ -142,7 +144,21 @@ export function run(argv: string[]): number {
   const json = JSON.stringify(usage, null, 2);
   if (args.out) {
     try {
-      writeFileSync(args.out, `${json}\n`, { encoding: "utf8", flag: args.force ? "w" : "wx" });
+      if (args.force) {
+        const existing = lstatSync(args.out, { throwIfNoEntry: false });
+        if (existing && !existing.isFile()) throw new Error("output must be a regular file");
+        // Rename over the entry instead of opening a link target for writing.
+        const tmp = join(dirname(args.out), ".atn-" + randomUUID() + ".tmp");
+        writeFileSync(tmp, json + "\n", { flag: "wx", mode: 0o600 });
+        try {
+          renameSync(tmp, args.out);
+        } catch (err) {
+          unlinkSync(tmp);
+          throw err;
+        }
+      } else {
+        writeFileSync(args.out, json + "\n", { flag: "wx", mode: 0o600 });
+      }
     } catch (e) {
       const code = (e as NodeJS.ErrnoException).code;
       const detail = code === "EEXIST" ? `${args.out} already exists (use --force to overwrite)` : (e as Error).message;

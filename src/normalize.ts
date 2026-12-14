@@ -28,10 +28,14 @@ export function normalize(
   if (typeof response !== "object" || response === null) {
     throw new Error("response must be an object");
   }
-  if (opts.provider) {
+  if (!opts || typeof opts !== "object" || Array.isArray(opts)) {
+    throw new Error("options must be an object");
+  }
+  if (opts.provider !== undefined) {
+    if (typeof opts.provider !== "string") throw new Error("provider must be a string");
     const adapter = byId[opts.provider];
     if (!adapter) {
-      throw new Error(`forced provider "${opts.provider}" is not a supported adapter`);
+      throw new Error(`forced provider is not a supported adapter`);
     }
     const out = adapter.extract(response, opts);
     if (!out) {

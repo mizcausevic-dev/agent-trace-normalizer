@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, existsSync, mkdtempSync } from "node:fs";
+import { symlinkSync, readFileSync, writeFileSync, existsSync, mkdtempSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -293,5 +293,48 @@ describe("public API", () => {
     expect(typeof api.normalize).toBe("function");
     expect(typeof api.normalizeMany).toBe("function");
     expect(api.adapters.map((a) => a.id)).toContain("anthropic");
+  });
+});
+
+describe("usage integrity", () => {
+  const valid = { model: "m", usage: { prompt_tokens: 3, completion_tokens: 2 } };
+  it.each([-1, 1.5, 1e308, NaN, "1", null])("rejects invalid counts %s", (n) => {
+    expect(() => normalize({ ...valid, usage: { ...valid.usage, prompt_tokens: n } })).toThrow();
+    expect(() => normalize({ model: "m", type: "message",
+      usage: { input_tokens: 3, output_tokens: 1, cache_read_input_tokens: n } })).toThrow();
+  });
+  it("checks arithmetic, breakdown and option boundaries", () => {
+    expect(() => normalize({ model: "m", usage: { inputTokens: Number.MAX_SAFE_INTEGER,
+      outputTokens: 0, cacheWriteInputTokens: 1 } })).toThrow();
+    expect(() => normalize({ ...valid, usage: { ...valid.usage,
+      completion_tokens_details: { reasoning_tokens: 3 } } })).toThrow();
+    for (const model of ["x\nx", "x".repeat(513), " ", 2]) {
+      expect(() => normalize({ ...valid, model })).toThrow();
+    }
+    for (const option of [null, { model: 5 }, { operation: false }, { provider: ["openai"] }]) {
+      expect(() => normalize(valid, option as never)).toThrow();
+    }
+  });
+  it("accounts for Gemini tool prompts and thoughts once and reconciles reported totals", () => {
+    const usageMetadata = { promptTokenCount: 10, candidatesTokenCount: 5,
+      cachedContentTokenCount: 5, thoughtsTokenCount: 20, toolUsePromptTokenCount: 3, totalTokenCount: 38 };
+    expect(normalize({ model: "m", usageMetadata })).toMatchObject({
+      inputTokens: 13, outputTokens: 25, reasoningTokens: 20, cacheReadTokens: 5
+    });
+    expect(() => normalize({ model: "m", usageMetadata: { ...usageMetadata, totalTokenCount: 15 } })).toThrow();
+  });
+  it("reports a rejected CLI record with nonzero status", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "atn-")), "input.json");
+    writeFileSync(file, JSON.stringify({ model: "m", usage: { inputTokens: -1, outputTokens: 0 } }));
+    expect(run([file])).toBe(1);
+  });
+  it.skipIf(process.platform === "win32")("refuses symlinks even with --force", () => {
+    const dir = mkdtempSync(join(tmpdir(), "atn-"));
+    const file = join(dir, "input.json");
+    const link = join(dir, "output");
+    writeFileSync(file, JSON.stringify(valid));
+    symlinkSync(file, link);
+    expect(run([file, "--out", link, "--force"])).toBe(2);
+    expect(readFileSync(file, "utf8")).toBe(JSON.stringify(valid));
   });
 });

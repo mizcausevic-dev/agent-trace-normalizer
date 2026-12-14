@@ -8,11 +8,22 @@ import type {
 const obj = (v: unknown): Record<string, unknown> | undefined =>
   typeof v === "object" && v !== null ? (v as Record<string, unknown>) : undefined;
 
-const num = (v: unknown): number | undefined =>
-  typeof v === "number" && Number.isFinite(v) ? v : undefined;
+function num(v: unknown): number | undefined {
+  if (v === undefined) return undefined;
+  if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) {
+    throw new Error("token count must be a non-negative safe integer");
+  }
+  return v;
+}
 
-const str = (v: unknown): string | undefined =>
-  typeof v === "string" && v.length > 0 ? v : undefined;
+function str(v: unknown): string | undefined {
+  if (v === undefined) return undefined;
+  if (typeof v !== "string" || !v.trim() || v.length > 512 ||
+      /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(v)) {
+    throw new Error("invalid model or operation label");
+  }
+  return v;
+}
 
 export interface Adapter {
   id: ProviderId;
@@ -33,14 +44,22 @@ function build(
   opts: NormalizeOptions,
   extras: Extras = {}
 ): NormalizedUsage | undefined {
-  const m = model ?? opts.model;
+  const fallback = str(opts.model);
+  const m = model ?? fallback;
+  const operation = str(opts.operation) ?? "chat";
   if (m === undefined || input === undefined || output === undefined) return undefined;
+  // Validate the sum as well as each component.
+  num(input + output);
+  if ((extras.cacheReadTokens ?? 0) + (extras.cacheWriteTokens ?? 0) > input ||
+      (extras.reasoningTokens ?? 0) > output) {
+    throw new Error("token detail exceeds total");
+  }
   const usage: NormalizedUsage = {
     provider,
     model: m,
     inputTokens: input,
     outputTokens: output,
-    operation: opts.operation ?? "chat",
+    operation,
     source: id
   };
   if (extras.cacheReadTokens !== undefined) usage.cacheReadTokens = extras.cacheReadTokens;
@@ -155,17 +174,28 @@ export const gemini: Adapter = {
   detect: (r) => !!obj(r.usageMetadata),
   extract: (r, opts) => {
     const u = obj(r.usageMetadata) ?? {};
+    const prompt = num(u.promptTokenCount);
+    const candidates = num(u.candidatesTokenCount);
+    const tools = num(u.toolUsePromptTokenCount) ?? 0;
+    const thoughts = num(u.thoughtsTokenCount);
+    const total = num(u.totalTokenCount);
+    if (prompt === undefined || candidates === undefined) return undefined;
+    const input = prompt + tools;
+    const output = candidates + (thoughts ?? 0);
+    if (total !== undefined && total !== input + output) {
+      throw new Error("Gemini usage details disagree with totalTokenCount");
+    }
     return build(
       "gemini",
       "gcp.gemini",
       str(r.modelVersion) ?? str(r.model),
-      num(u.promptTokenCount),
-      num(u.candidatesTokenCount),
+      input,
+      output,
       opts,
       {
         cacheReadTokens: num(u.cachedContentTokenCount),
         // Thinking-model internal reasoning tokens.
-        reasoningTokens: num(u.thoughtsTokenCount)
+        reasoningTokens: thoughts
       }
     );
   }
