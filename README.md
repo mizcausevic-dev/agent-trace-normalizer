@@ -50,7 +50,9 @@ See [examples/agent-inspect.md](examples/agent-inspect.md) for a worked recipe m
 | OpenAI (Responses API / Agents SDK) | `object: "response"`, or `input_tokens_details` / `output_tokens_details` present, + `usage.input_tokens` / `output_tokens` | same |
 | Anthropic | `type: "message"` / `"message_start"`, or `cache_read_input_tokens` / `cache_creation_input_tokens` present, + `usage.input_tokens` / `output_tokens` | same |
 | AWS Bedrock | `usage.inputTokens` + `outputTokens` (camelCase) | same; model via `modelId` or `--model` |
-| Google Gemini | `usageMetadata` | `promptTokenCount` / `candidatesTokenCount`; model via `modelVersion` |
+| Google Gemini | `usageMetadata` | prompt plus tool prompts / candidates plus thoughts, model via `modelVersion` |
+
+Token counts must be nonnegative safe integers. Invalid counts, inconsistent breakdowns and unsafe sums reject the record. Gemini usage follows [Google's total definition](https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/rest/v1/GenerateContentResponse). When present, the reported total must agree. Model and operation labels must be nonblank, at most 512 UTF-16 code units, and free of control, formatting and line separator characters. CLI forced output replaces a regular file atomically in a trusted directory and refuses symlinks.
 
 Auto-detection tries the more specific shapes first. Force one with `--provider` / the `provider` option, and supply a fallback `model` when the response body omits it.
 
