@@ -1,6 +1,6 @@
 # Recipe: agent-trace-normalizer -> AgentInspect model-call node
 
-Maps `agent-trace-normalizer@0.3.0`'s `normalize()` output onto the token-usage
+Maps `agent-trace-normalizer@0.4.0`'s `normalize()` output onto the token-usage
 shape [AgentInspect](https://github.com/rajudandigam/agent-inspect) attaches to
 a model-call node. Written against `agent-inspect@6.29.1`, the version
 published on npm as of this writing. AgentInspect's own OpenAI-Agents
@@ -33,8 +33,7 @@ per-provider extraction code in your own instrumentation.
 `cached`, `cacheWrite`, and `reasoning` are informational on the AgentInspect
 side too, they're never added into `total`, matching the fact that they're
 already counted inside `input`/`output` on the `agent-trace-normalizer` side
-for every provider as of 0.3.0 (see next section for the one provider where
-that wasn't true until this version).
+for every provider as of 0.4.0.
 
 ## Inclusive vs. exclusive: the one fact that matters most
 
@@ -49,12 +48,9 @@ by adding the cache fields back into `inputTokens` for those two adapters, so
 the field means the same thing (the full input count) regardless of which
 provider sent it.
 
-Gemini is **not** covered by this fix. Google's public docs don't state
-whether `candidatesTokenCount` already includes `thoughtsTokenCount`, so
-`agent-trace-normalizer` leaves Gemini's numbers unchanged pending a live API
-check. Don't assume Gemini behaves like Anthropic/Bedrock or like OpenAI
-until that's confirmed, treat its `inputTokens`/`outputTokens` as
-unverified-inclusive for now.
+Since 0.4.0, Gemini input includes tool prompts and output includes thoughts.
+The adapter checks the sum against `totalTokenCount` when supplied.
+See [Google's usage metadata](https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/rest/v1/GenerateContentResponse).
 
 ### Worked example: Anthropic, cache-heavy request
 
@@ -112,8 +108,7 @@ Mapped onto AgentInspect's `PersistedTokenUsage` (0.3.0 output):
 
 ## Per-provider reference
 
-Each of these is a real `normalize()` call, verified against the built
-0.3.0 package, not a hand-typed example.
+These examples use the 0.4.0 token accounting rules.
 
 ### OpenAI (Chat Completions)
 
@@ -190,18 +185,17 @@ field, hence `--model` / `opts.model` or, as here, `modelId`.
 // normalize()
 {
   "provider": "gcp.gemini", "model": "gemini-2.5-pro",
-  "inputTokens": 640, "outputTokens": 220,
+  "inputTokens": 640, "outputTokens": 316,
   "operation": "chat", "source": "gemini",
   "cacheReadTokens": 128, "reasoningTokens": 96
 }
 ```
 
-Unchanged in 0.3.0, see the caveat above: whether `outputTokens` already
-includes `reasoningTokens` here is not confirmed.
+The 316 output tokens include 220 candidate tokens and 96 reasoning tokens.
 
 ```json
 // PersistedTokenUsage
-{ "input": 640, "output": 220, "total": 860, "cached": 128, "reasoning": 96 }
+{ "input": 640, "output": 316, "total": 956, "cached": 128, "reasoning": 96 }
 ```
 
 ## Usage

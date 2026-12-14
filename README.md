@@ -11,11 +11,13 @@ Every provider reports token usage in a different shape: OpenAI uses `usage.prom
 ## Install
 
 ```bash
-npm install -g agent-trace-normalizer   # CLI
-npm install agent-trace-normalizer      # library
+npm install -g agent-trace-normalizer@0.4.0   # CLI
+npm install agent-trace-normalizer@0.4.0      # library
 ```
 
 Requires Node ≥ 20.
+
+**Upgrading to 0.4.0.** Check rejected records and compare a sample before recalculating historical costs. Gemini input now includes tool prompts. Output includes thoughts. Do not add the reasoning breakdown a second time.
 
 ## CLI
 
