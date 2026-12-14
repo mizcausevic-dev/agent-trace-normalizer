@@ -336,12 +336,22 @@ jobs:
       # Node 22's bundled npm predates full OIDC trusted-publishing support
       # (needs npm >= 11.5.1); the initial rollout of this workflow 404'd on
       # the actual publish PUT even though provenance signing succeeded.
-      - name: install an OIDC-capable npm CLI
+      - name: Verify the publishing CLI before execution
         if: steps.npm-state.outputs.publish == 'true'
-        run: npm install -g npm@11.19.0 --ignore-scripts && npm --version
+        run: |
+          set -euo pipefail
+          # The publish job has an OIDC token. Check bytes before extracting or running npm.
+          cd "$RUNNER_TEMP"
+          mkdir verified-npm
+          cd verified-npm
+          curl --fail --silent --show-error --max-time 60 --proto '=https' \
+            --output npm.tgz https://registry.npmjs.org/npm/-/npm-11.19.0.tgz
+          echo "48377f8478372aa1c4e47b763475b135836da82436a5700f2e5e8eb5084fc840f93c7b117eb3ad3b5f7d3194c81b6710a10d59448f6ddbcb21ac3fb672bdc003  npm.tgz" | sha512sum --check --strict
+          tar -xzf npm.tgz
+          test "$(node package/bin/npm-cli.js --version)" = "11.19.0"
       - name: publish with provenance
         if: steps.npm-state.outputs.publish == 'true'
-        run: npm publish "./release/${PACKAGE_NAME}-${GITHUB_REF_NAME#v}.tgz" --provenance --access public --ignore-scripts
+        run: node "$RUNNER_TEMP/verified-npm/package/bin/npm-cli.js" publish "./release/${PACKAGE_NAME}-${GITHUB_REF_NAME#v}.tgz" --provenance --access public --ignore-scripts
 
   verify-public:
     # Separate from publish so a slow npm propagation window can be retried
