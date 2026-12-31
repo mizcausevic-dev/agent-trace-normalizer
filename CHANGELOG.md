@@ -1,5 +1,34 @@
 # Changelog
 
+## v0.4.2
+
+**Who got wrong numbers:** anyone who normalized Anthropic responses with 0.3.0, 0.4.0 or 0.4.1 without passing `provider: "anthropic"`. Anthropic now sends a field named `output_tokens_details`, which those versions took as proof of an OpenAI response. They recorded the provider as `openai` and left the cache tokens out of `inputTokens`, with no error.
+
+**What to do:** find records whose `provider` is `openai` and whose model is a Claude model, and reprocess them from the raw responses. The missing cache tokens cannot be recovered from the normalized records.
+
+Example, from the same raw response (2,095 uncached, 2,051 cache read and 2,051 cache write tokens): 0.4.1 gave `openai` with 2,095 input tokens; 0.4.2 gives `anthropic` with 6,197.
+
+Other counts that change. Reprocess these too if you use the features:
+
+- **Anthropic compaction:** every earlier version left out the tokens billed for compaction. They are now added from `usage.iterations`.
+- **OpenAI cache writes:** `cache_write_tokens` is now reported as `cacheWriteTokens`. Every earlier version dropped it. `inputTokens` is unchanged, because it already includes these tokens.
+- **Anthropic thinking:** `thinking_tokens` is now reported as `reasoningTokens`. `outputTokens` is unchanged, because it already includes them.
+
+Accepted now, rejected before:
+
+- A `null` token count or model is treated as absent. 0.4.0 and 0.4.1 rejected Anthropic responses with null cache counts.
+- The Anthropic `message_start` stream event, whose usage sits under `message`. Its output count is not the final one.
+
+Rejected now, because the answer would be a guess:
+
+- A response that fits more than one provider, or one whose only hint is an `output_tokens_details` without a known field in it. Pass `provider` to decide.
+- An Anthropic response billed to two models (an advisor call or a server-side fallback). Earlier versions returned the top-level counts and left out the other model. The README shows how to normalize each entry.
+- `usage.iterations` that is malformed, has an unknown entry type, or disagrees with the top-level counts.
+
+Unchanged: a Gemini response without `candidatesTokenCount` is still rejected, because Google's docs do not say what a missing count means. The error now names the adapter.
+
+Docs: removed a link to a repository that is not public.
+
 ## v0.4.1
 
 - Fix: the installed `agent-normalize` command did nothing and exited 0 on Linux and macOS, because npm starts it through a link and the start check compared the link with the real file. Library use and `node dist/cli.js` were not affected. If a script or CI job relied on this command there, its earlier passes checked nothing. CI now runs the packed command through `node_modules/.bin`.

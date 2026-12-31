@@ -56,8 +56,8 @@ describe("auto-detection", () => {
   it("normalizes a marker-less OpenAI Agents/Responses usage object as openai, not anthropic", () => {
     // The exact shape from the review: no object: "response" envelope (the
     // OpenAI Agents SDK's usage object carries none), but
-    // input_tokens_details/output_tokens_details are Anthropic-impossible
-    // key names, which alone is enough to identify it as OpenAI. v0.2.x
+    // input_tokens_details and reasoning_tokens are reported by OpenAI only,
+    // which is enough to identify it. v0.2.x
     // silently mislabeled this anthropic and dropped both cache and
     // reasoning tokens with no error.
     const u = normalize({
@@ -298,7 +298,7 @@ describe("public API", () => {
 
 describe("usage integrity", () => {
   const valid = { model: "m", usage: { prompt_tokens: 3, completion_tokens: 2 } };
-  it.each([-1, 1.5, 1e308, NaN, "1", null])("rejects invalid counts %s", (n) => {
+  it.each([-1, 1.5, 1e308, NaN, "1"])("rejects invalid counts %s", (n) => {
     expect(() => normalize({ ...valid, usage: { ...valid.usage, prompt_tokens: n } })).toThrow();
     expect(() => normalize({ model: "m", type: "message",
       usage: { input_tokens: 3, output_tokens: 1, cache_read_input_tokens: n } })).toThrow();

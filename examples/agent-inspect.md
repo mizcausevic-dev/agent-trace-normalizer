@@ -1,6 +1,6 @@
 # Recipe: agent-trace-normalizer -> AgentInspect model-call node
 
-Maps `agent-trace-normalizer@0.4.0`'s `normalize()` output onto the token-usage
+Maps `agent-trace-normalizer@0.4.2`'s `normalize()` output onto the token-usage
 shape [AgentInspect](https://github.com/rajudandigam/agent-inspect) attaches to
 a model-call node. Written against `agent-inspect@6.29.1`, the version
 published on npm as of this writing. AgentInspect's own OpenAI-Agents
@@ -26,14 +26,14 @@ per-provider extraction code in your own instrumentation.
 | `outputTokens` | `output` | |
 | *(not emitted)* | `total` | AgentInspect derives `input + output` when `total` isn't supplied directly; don't compute or pass a separate total. |
 | `cacheReadTokens` | `cached` | Omit the key entirely when absent, don't pass `0`. |
-| `cacheWriteTokens` | `cacheWrite` | Anthropic and Bedrock only; OpenAI and Gemini never populate this. |
+| `cacheWriteTokens` | `cacheWrite` | Anthropic, Bedrock and, since 0.4.2, OpenAI. Gemini never populates this. |
 | `reasoningTokens` | `reasoning` | |
 | `provider`, `model`, `source`, `operation` | *(not part of `PersistedTokenUsage`)* | These belong on the model-call node itself (model id, span attributes), not the token-usage sub-object. |
 
 `cached`, `cacheWrite`, and `reasoning` are informational on the AgentInspect
 side too, they're never added into `total`, matching the fact that they're
 already counted inside `input`/`output` on the `agent-trace-normalizer` side
-for every provider as of 0.4.0.
+for every provider since 0.4.0.
 
 ## Inclusive vs. exclusive: the one fact that matters most
 
@@ -108,7 +108,7 @@ Mapped onto AgentInspect's `PersistedTokenUsage` (0.3.0 output):
 
 ## Per-provider reference
 
-These examples use the 0.4.0 token accounting rules.
+These examples use the 0.4.2 token accounting rules.
 
 ### OpenAI (Chat Completions)
 

@@ -1,6 +1,4 @@
 // Normalizes raw LLM provider API responses into a canonical usage record.
-// The output shape is intentionally compatible with llm-cost-span-exporter's
-// UsageRecord, so normalize -> export composes without a hard dependency.
 
 export interface NormalizedUsage {
   /** OTel gen_ai.provider.name, e.g. "openai", "anthropic", "aws.bedrock", "gcp.gemini". */
@@ -20,13 +18,13 @@ export interface NormalizedUsage {
    */
   cacheReadTokens?: number;
   /**
-   * Input tokens written to a prompt cache (Anthropic, Bedrock; billed at a
-   * premium over normal input). Already included in inputTokens.
+   * Input tokens written to a prompt cache (Anthropic, Bedrock, OpenAI
+   * cache_write_tokens; billed at a premium over normal input). Already included in inputTokens.
    */
   cacheWriteTokens?: number;
   /**
    * Output tokens spent on internal reasoning (OpenAI o-series/Responses API
-   * reasoning_tokens; Gemini thinking-model thoughtsTokenCount). Already
+   * reasoning_tokens; Anthropic thinking_tokens; Gemini thoughtsTokenCount). Already
    * included in outputTokens; broken out for cost detail.
    */
   reasoningTokens?: number;
