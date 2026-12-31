@@ -1,6 +1,6 @@
 {
   "name": "agent-trace-normalizer",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Normalize raw LLM provider responses (OpenAI / Anthropic / AWS Bedrock / Google Gemini) into a canonical usage record — the adapter front-end for GenAI cost and tracing pipelines.",
   "type": "module",
   "license": "Apache-2.0",

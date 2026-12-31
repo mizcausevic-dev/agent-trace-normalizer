@@ -2,7 +2,7 @@
 
 Normalize raw LLM provider responses — **OpenAI, Anthropic, AWS Bedrock, Google Gemini** — into one canonical usage record. It's the adapter front-end for GenAI cost and tracing: point it at whatever your providers return, get back a uniform `{ provider, model, inputTokens, outputTokens }` you can meter, bill, or trace.
 
-Its output feeds [`llm-cost-span-exporter`](https://github.com/mizcausevic-dev/llm-cost-span-exporter) directly, which turns normalized usage records into cost-annotated OpenTelemetry GenAI spans.
+The record shape is made for an exporter that turns normalized usage records into cost-annotated OpenTelemetry GenAI spans.
 
 ## Why
 
@@ -11,11 +11,13 @@ Every provider reports token usage in a different shape: OpenAI uses `usage.prom
 ## Install
 
 ```bash
-npm install -g agent-trace-normalizer@0.4.1   # CLI
-npm install agent-trace-normalizer@0.4.1      # library
+npm install -g agent-trace-normalizer@0.4.2   # CLI
+npm install agent-trace-normalizer@0.4.2      # library
 ```
 
 Requires Node ≥ 20.
+
+**Upgrading to 0.4.2.** Versions 0.3.0 to 0.4.1 recorded current Anthropic responses as OpenAI and left out their cache tokens. Reprocess affected records from the raw responses. See [CHANGELOG](CHANGELOG.md).
 
 **Upgrading to 0.4.0.** Check rejected records and compare a sample before recalculating historical costs. Gemini input now includes tool prompts. Output includes thoughts. Do not add the reasoning breakdown a second time.
 
@@ -39,7 +41,7 @@ import { normalize, normalizeMany } from "agent-trace-normalizer";
 const usage = normalize(openaiResponse); // { provider, model, inputTokens, outputTokens, ... }
 
 const { usage: records, errors } = normalizeMany(mixedBatch, { model: "fallback" });
-// records compose directly with llm-cost-span-exporter's exportSpans()
+// records: one uniform usage object per response, ready to price or export
 ```
 
 See [examples/agent-inspect.md](examples/agent-inspect.md) for a worked recipe mapping `normalize()` output onto [AgentInspect](https://github.com/rajudandigam/agent-inspect)'s token-usage shape, including the Anthropic cache-heavy example where inclusive-vs-exclusive input counting is visible in the numbers.
@@ -49,24 +51,32 @@ See [examples/agent-inspect.md](examples/agent-inspect.md) for a worked recipe m
 | Provider | Detected via | Tokens read from |
 |---|---|---|
 | OpenAI (Chat Completions) | `usage.prompt_tokens` / `completion_tokens` | same |
-| OpenAI (Responses API / Agents SDK) | `object: "response"`, or `input_tokens_details` / `output_tokens_details` present, + `usage.input_tokens` / `output_tokens` | same |
-| Anthropic | `type: "message"` / `"message_start"`, or `cache_read_input_tokens` / `cache_creation_input_tokens` present, + `usage.input_tokens` / `output_tokens` | same |
+| OpenAI (Responses API / Agents SDK) | `object: "response"`, or `input_tokens_details` / `output_tokens_details.reasoning_tokens` present, + `usage.input_tokens` / `output_tokens` | same |
+| Anthropic | `type: "message"`, or `cache_read_input_tokens` / `cache_creation_input_tokens` / `output_tokens_details.thinking_tokens` present, + `usage.input_tokens` / `output_tokens` | same, plus compaction entries in `usage.iterations` |
+| Anthropic stream start | `type: "message_start"` with the message nested under `message` | `message.usage` |
 | AWS Bedrock | `usage.inputTokens` + `outputTokens` (camelCase) | same; model via `modelId` or `--model` |
 | Google Gemini | `usageMetadata` | prompt plus tool prompts / candidates plus thoughts, model via `modelVersion` |
 
-Token counts must be nonnegative safe integers. Invalid counts, inconsistent breakdowns and unsafe sums reject the record. Gemini usage follows [Google's total definition](https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/rest/v1/GenerateContentResponse). When present, the reported total must agree. Model and operation labels must be nonblank, at most 512 UTF-16 code units, and free of control, formatting and line separator characters. CLI forced output replaces a regular file atomically in a trusted directory and refuses symlinks.
+Token counts must be nonnegative safe integers. A `null` field is treated as absent. Invalid counts, inconsistent breakdowns and unsafe sums reject the record. Gemini usage follows [Google's total definition](https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/rest/v1/GenerateContentResponse). When present, the reported total must agree. Model and operation labels must be nonblank, at most 512 UTF-16 code units, and free of control, formatting and line separator characters. CLI forced output replaces a regular file atomically in a trusted directory and refuses symlinks.
 
-Auto-detection tries the more specific shapes first. Force one with `--provider` / the `provider` option, and supply a fallback `model` when the response body omits it.
+A response that fits more than one provider is rejected. Force one with `--provider` / the `provider` option, and supply a fallback `model` when the response body omits it.
 
-Anthropic's Messages API and OpenAI's Responses/Agents usage both report `input_tokens`/`output_tokens` under the same names. Since v0.3.0, disambiguating either one requires positive evidence, `object: "response"` or an OpenAI-only `*_tokens_details` field for OpenAI; `type: "message"`/`"message_start"` or a `cache_read_input_tokens`/`cache_creation_input_tokens` field for Anthropic. A bare `{ input_tokens, output_tokens }` with none of those throws rather than guessing, since versions before 0.3.0 silently defaulted every such shape to Anthropic. See [CHANGELOG](CHANGELOG.md).
+Anthropic's Messages API and OpenAI's Responses/Agents usage share the names `input_tokens`, `output_tokens` and `output_tokens_details`. Telling them apart takes evidence that only one of them gives: `object: "response"`, `input_tokens_details` or `reasoning_tokens` for OpenAI; `type: "message"`, a cache count or `thinking_tokens` for Anthropic. With no such evidence, or with evidence for both, the record is rejected. Pass `provider` to decide. See [CHANGELOG](CHANGELOG.md).
+
+### Limits
+
+- **Anthropic compaction.** The top-level counts leave out compaction, so its tokens are added from `usage.iterations`, as [Anthropic's docs](https://platform.claude.com/docs/en/build-with-claude/compaction-threshold#understanding-usage) describe.
+- **Anthropic responses billed to two models.** An advisor call or a server-side fallback can bill a second model in the same response. One record holds one model, so these are rejected. To record them, normalize each entry on its own: `normalize({ type: "message", model: entry.model ?? response.model, usage: entry })`.
+- **Anthropic streams.** The `message_start` event reports the output count at the start of the stream, not the final one. Use the final message from the SDK, or the counts in the last `message_delta`, for billing.
+- **Gemini without `candidatesTokenCount`.** Google's docs do not say what a missing count means (for example on a blocked prompt), so the record is rejected instead of being read as 0.
 
 ### Cache and reasoning tokens
 
 When a provider reports them, the normalized record also carries:
 
 - `cacheReadTokens` — input tokens served from a prompt cache at a discounted rate (OpenAI, Anthropic, Bedrock, Gemini)
-- `cacheWriteTokens` — input tokens written to a prompt cache, billed at a premium (Anthropic, Bedrock)
-- `reasoningTokens` — output tokens spent on internal reasoning (OpenAI o-series/Responses API, Gemini thinking models)
+- `cacheWriteTokens` — input tokens written to a prompt cache, billed at a premium (Anthropic, Bedrock, OpenAI)
+- `reasoningTokens` — output tokens spent on internal reasoning (OpenAI, Anthropic, Gemini)
 
 All three are already included in `inputTokens`/`outputTokens`; they're broken out because they bill at different rates than plain input/output. Omitted entirely when the provider doesn't report them.
 

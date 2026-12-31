@@ -110,8 +110,7 @@ Options:
   --                Treat everything after this as the input file, not flags
   -h, --help        Show this help.
 
-Output composes with llm-cost-span-exporter. Exit codes: 0 all ok, 1 some
-records failed to normalize, 2 usage/IO error.`;
+Exit codes: 0 all ok, 1 some records failed to normalize, 2 usage/IO error.`;
 
 export function run(argv: string[]): number {
   let args: Args;

@@ -19,7 +19,8 @@ const byId: Record<ProviderId, (typeof adapters)[number]> = Object.assign(Object
 /**
  * Normalize one raw provider response into a canonical usage record.
  * Auto-detects the provider unless `opts.provider` forces an adapter.
- * Throws if no adapter recognizes the shape or required fields are missing.
+ * Throws if no adapter or more than one recognizes the shape, or if required
+ * fields are missing.
  */
 export function normalize(
   response: RawResponse,
@@ -45,15 +46,23 @@ export function normalize(
     }
     return out;
   }
-  for (const adapter of adapters) {
-    if (adapter.detect(response)) {
-      const out = adapter.extract(response, opts);
-      if (out) return out;
-    }
+  const matches = adapters.filter((adapter) => adapter.detect(response));
+  if (matches.length > 1) {
+    throw new Error(
+      `response shape fits more than one provider (${matches.map((a) => a.id).join(", ")}); name one with the provider option`
+    );
   }
-  throw new Error(
-    "no adapter recognized this response shape (supported: openai, anthropic, bedrock, gemini)"
-  );
+  const [adapter] = matches;
+  if (!adapter) {
+    throw new Error(
+      "no adapter recognized this response shape (supported: openai, anthropic, bedrock, gemini)"
+    );
+  }
+  const out = adapter.extract(response, opts);
+  if (!out) {
+    throw new Error(`detected ${adapter.id} but could not extract usage (missing tokens/model?)`);
+  }
+  return out;
 }
 
 export interface NormalizeManyResult {
