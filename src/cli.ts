@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync, writeFileSync, statSync, lstatSync, renameSync, unlinkSync } from "node:fs";
+import { readFileSync, writeFileSync, realpathSync, statSync, lstatSync, renameSync, unlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -175,9 +175,19 @@ export function run(argv: string[]): number {
   return errors.length > 0 ? 1 : 0;
 }
 
-const invokedDirectly =
-  process.argv[1] !== undefined &&
-  import.meta.url === pathToFileURL(process.argv[1]).href;
+// npm starts an installed command through a link on Linux and macOS. Compare the
+// real path, or the command exits 0 without running.
+function startedDirectly(): boolean {
+  const started = process.argv[1];
+  if (started === undefined) return false;
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(started)).href;
+  } catch {
+    return false;
+  }
+}
+
+const invokedDirectly = startedDirectly();
 
 if (invokedDirectly) {
   process.exit(run(process.argv.slice(2)));

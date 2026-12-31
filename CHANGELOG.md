@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.4.1
+
+- Fix: the installed `agent-normalize` command did nothing and exited 0 on Linux and macOS, because npm starts it through a link and the start check compared the link with the real file. Library use and `node dist/cli.js` were not affected. If a script or CI job relied on this command there, its earlier passes checked nothing. CI now runs the packed command through `node_modules/.bin`.
+
 ## v0.4.0
 
 Reject malformed usage and unsafe totals, count Gemini thoughts and tool prompts, bound labels, and refuse forced output through symbolic links. Added lockfile integrity checks and pinned the npm CLI archive digest. Review rejected records before reprocessing usage.

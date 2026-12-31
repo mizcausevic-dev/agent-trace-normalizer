@@ -11,8 +11,8 @@ Every provider reports token usage in a different shape: OpenAI uses `usage.prom
 ## Install
 
 ```bash
-npm install -g agent-trace-normalizer@0.4.0   # CLI
-npm install agent-trace-normalizer@0.4.0      # library
+npm install -g agent-trace-normalizer@0.4.1   # CLI
+npm install agent-trace-normalizer@0.4.1      # library
 ```
 
 Requires Node ≥ 20.
