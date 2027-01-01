@@ -66,7 +66,7 @@ Raw Anthropic Messages API response:
 }
 ```
 
-`normalize()` output on **0.3.0**:
+`normalize()` output on **0.4.2**:
 
 ```json
 {
@@ -91,7 +91,7 @@ input by more than 2000x on this request. Anyone who normalized cache-heavy
 Anthropic traffic on 0.2.x and fed `inputTokens` into a cost calculation was
 working from a number that excluded nearly all of the actual request.
 
-Mapped onto AgentInspect's `PersistedTokenUsage` (0.3.0 output):
+Mapped onto AgentInspect's `PersistedTokenUsage`, with the total AgentInspect derives:
 
 ```json
 {
@@ -201,12 +201,10 @@ The 316 output tokens include 220 candidate tokens and 96 reasoning tokens.
 import { normalize } from "agent-trace-normalizer";
 
 function toPersistedTokenUsage(u: ReturnType<typeof normalize>) {
-  const input = u.inputTokens;
-  const output = u.outputTokens;
+  // No total: AgentInspect derives it from input + output.
   return {
-    input,
-    output,
-    total: input + output,
+    input: u.inputTokens,
+    output: u.outputTokens,
     ...(u.cacheReadTokens !== undefined ? { cached: u.cacheReadTokens } : {}),
     ...(u.cacheWriteTokens !== undefined ? { cacheWrite: u.cacheWriteTokens } : {}),
     ...(u.reasoningTokens !== undefined ? { reasoning: u.reasoningTokens } : {})
