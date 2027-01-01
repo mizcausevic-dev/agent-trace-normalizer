@@ -443,7 +443,7 @@ jobs:
             exit 1
           fi
           fetched=""
-          for attempt in 1 2 3 4 5 6; do
+          for attempt in $(seq 1 30); do
             status=$(curl -sS --max-time 15 -H 'Cache-Control: no-cache' \
               -o attestations.json -w '%{http_code}' "$url") || status="curl-error"
             if [ "$status" = "200" ]; then fetched=yes; break; fi
