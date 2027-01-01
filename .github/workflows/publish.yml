@@ -26,7 +26,7 @@ name: publish
 #     that exact file with --ignore-scripts; 200 with this tarball's integrity
 #     skips the publish (a re-run after npm accepted it); anything else fails.
 #
-# Re-run and failure guidance for maintainers: README.md, "Releasing".
+# Re-run and failure guidance for maintainers: RELEASING.md.
 #   verify-public (contents: read) polls npm until the published record carries
 #     the same sha512 integrity as the verified tarball and a provenance
 #     attestation, then decodes the SLSA statement and requires it to name this

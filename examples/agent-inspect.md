@@ -2,11 +2,8 @@
 
 Maps `agent-trace-normalizer@0.4.2`'s `normalize()` output onto the token-usage
 shape [AgentInspect](https://github.com/rajudandigam/agent-inspect) attaches to
-a model-call node. Written against `agent-inspect@6.29.1`, the version
-published on npm as of this writing. AgentInspect's own OpenAI-Agents
-adapter has a known field-mapping gap being tracked separately (see the
-project's issue tracker); nothing below assumes or depends on how that fix
-will look once it ships.
+a model-call node. Checked against `agent-inspect@7.0.3`: every example below
+gives the same result through its `normalizeTokenUsage()`.
 
 ## Why this mapping exists
 
