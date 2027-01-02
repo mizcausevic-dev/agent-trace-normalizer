@@ -5,6 +5,7 @@ export {
   anthropic,
   bedrock,
   gemini,
+  aiSdk,
   type Adapter
 } from "./adapters.js";
 export type {

@@ -1,6 +1,6 @@
 # Recipe: agent-trace-normalizer -> AgentInspect model-call node
 
-Maps `agent-trace-normalizer@0.4.2`'s `normalize()` output onto the token-usage
+Maps `agent-trace-normalizer@0.5.0`'s `normalize()` output onto the token-usage
 shape [AgentInspect](https://github.com/rajudandigam/agent-inspect) attaches to
 a model-call node. Checked against `agent-inspect@7.0.3`: every example below
 gives the same result through its `normalizeTokenUsage()`.
@@ -66,7 +66,7 @@ Raw Anthropic Messages API response:
 }
 ```
 
-`normalize()` output on **0.4.2**:
+`normalize()` output on **0.5.0**:
 
 ```json
 {
@@ -105,7 +105,7 @@ Mapped onto AgentInspect's `PersistedTokenUsage`, with the total AgentInspect de
 
 ## Per-provider reference
 
-These examples use the 0.4.2 token accounting rules.
+These examples use the 0.5.0 token accounting rules.
 
 ### OpenAI (Chat Completions)
 

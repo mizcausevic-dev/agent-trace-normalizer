@@ -76,7 +76,7 @@ describe("null means absent", () => {
     expect(normalize({ model: "m", usage: { prompt_tokens: 1, completion_tokens: 2,
       prompt_tokens_details: { cached_tokens: null }, completion_tokens_details: { reasoning_tokens: null } } })
     ).not.toHaveProperty("cacheReadTokens");
-    expect(normalize({ modelId: "m", usage: { inputTokens: 1, outputTokens: 2, cacheReadInputTokens: null } })
+    expect(normalize({ modelId: "m", metrics: { latencyMs: 5 }, usage: { inputTokens: 1, outputTokens: 2, cacheReadInputTokens: null } })
     ).toMatchObject({ inputTokens: 1 });
     expect(normalize({ modelVersion: "m", usageMetadata: {
       promptTokenCount: 1, candidatesTokenCount: 2, thoughtsTokenCount: null, totalTokenCount: null } })

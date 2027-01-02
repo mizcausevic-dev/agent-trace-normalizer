@@ -30,7 +30,7 @@ export interface NormalizedUsage {
   reasoningTokens?: number;
 }
 
-export type ProviderId = "openai" | "anthropic" | "bedrock" | "gemini";
+export type ProviderId = "openai" | "anthropic" | "bedrock" | "gemini" | "ai-sdk";
 
 /** A raw provider response, shape unknown until an adapter claims it. */
 export type RawResponse = Record<string, unknown>;

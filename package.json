@@ -1,7 +1,7 @@
 {
   "name": "agent-trace-normalizer",
-  "version": "0.4.2",
-  "description": "Normalize raw LLM provider responses (OpenAI / Anthropic / AWS Bedrock / Google Gemini) into a canonical usage record — the adapter front-end for GenAI cost and tracing pipelines.",
+  "version": "0.5.0",
+  "description": "Normalize raw LLM provider responses (OpenAI / Anthropic / AWS Bedrock / Google Gemini) and Vercel AI SDK results into a canonical usage record — the adapter front-end for GenAI cost and tracing pipelines.",
   "type": "module",
   "license": "Apache-2.0",
   "author": "mizcausevic-dev",
@@ -22,6 +22,7 @@
     "adapter",
     "tokens",
     "openai",
+    "ai-sdk",
     "anthropic"
   ],
   "bin": {

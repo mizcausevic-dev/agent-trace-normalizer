@@ -1,4 +1,4 @@
-import { adapters, openai, anthropic, bedrock, gemini } from "./adapters.js";
+import { adapters, aiSdk, openai, anthropic, bedrock, gemini } from "./adapters.js";
 import type {
   NormalizedUsage,
   NormalizeOptions,
@@ -13,7 +13,8 @@ const byId: Record<ProviderId, (typeof adapters)[number]> = Object.assign(Object
   openai,
   anthropic,
   bedrock,
-  gemini
+  gemini,
+  "ai-sdk": aiSdk
 });
 
 /**
@@ -46,7 +47,7 @@ export function normalize(
     }
     return out;
   }
-  const matches = adapters.filter((adapter) => adapter.detect(response));
+  const matches = adapters.filter((adapter) => adapter.detect(response, opts));
   if (matches.length > 1) {
     throw new Error(
       `response shape fits more than one provider (${matches.map((a) => a.id).join(", ")}); name one with the provider option`
@@ -54,8 +55,14 @@ export function normalize(
   }
   const [adapter] = matches;
   if (!adapter) {
+    const u = response.usage as Record<string, unknown> | null | undefined;
+    if (typeof u?.inputTokens === "number" && typeof u.outputTokens === "number") {
+      throw new Error(
+        "no adapter recognized this response shape: inputTokens and outputTokens without more evidence fit Bedrock, the Vercel AI SDK and other tools; pass provider \"bedrock\" if it came from Bedrock"
+      );
+    }
     throw new Error(
-      "no adapter recognized this response shape (supported: openai, anthropic, bedrock, gemini)"
+      "no adapter recognized this response shape (supported: openai, anthropic, bedrock, gemini, ai-sdk)"
     );
   }
   const out = adapter.extract(response, opts);
