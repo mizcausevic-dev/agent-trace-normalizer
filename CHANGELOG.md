@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.5.0
+
+**Who may have wrong records:** anyone who passed Vercel AI SDK results, or logs of them, to an earlier version together with a model name. The AI SDK uses the field names `inputTokens` and `outputTokens`, and so does AWS Bedrock. Earlier versions took the names as proof of Bedrock: they recorded the provider as `aws.bedrock` and dropped the cache and reasoning counts, with no error. Results passed without a model name were rejected, so those are not affected.
+
+With SDK 5 the input count can also be too low, because that SDK leaves cached tokens out for Anthropic and Bedrock. For one Anthropic request with 10,500 input tokens, 0.4.2 gives 5,000.
+
+**What to do:** find records whose `provider` is `aws.bedrock` and that came from the AI SDK, including calls that did go to Bedrock. Reprocess them from the AI SDK steps (SDK 6 and 7) or from the provider's own response (SDK 5).
+
+New:
+
+- **Vercel AI SDK 6 and 7.** `normalize(step)` reads a step, or a result with one step. `provider` is the provider package the SDK used, and `source` is `ai-sdk`. Checked with `ai` 6.0.356 and 7.1.23 and their OpenAI, Anthropic and Bedrock packages: the counts equal those from the provider's own response, including Anthropic compaction, where the SDK itself leaves out cache tokens.
+- **DeepSeek cache hits.** `prompt_cache_hit_tokens` is now reported as `cacheReadTokens`. `inputTokens` is unchanged, because it already includes them.
+
+Rejected now, because the answer would be a guess:
+
+- `inputTokens` and `outputTokens` with no evidence of Bedrock, or with `cacheCreationInputTokens`, which Bedrock does not have. Full Bedrock Converse responses still work. Pass `provider: "bedrock"` if you store only the counts.
+- AI SDK 5 usage, a result with several steps, and a step that does not name its provider. Each error says what to pass instead.
+- An OpenAI-format response whose `total_tokens` is not input plus output. xAI, for example, can report reasoning tokens outside the output count; earlier versions left them out.
+
+Types: `ProviderId` has a new member, `ai-sdk`, and `Adapter.detect` receives the options as an optional second argument.
+
 ## v0.4.2
 
 **Who got wrong numbers:** anyone who normalized Anthropic responses with 0.3.0, 0.4.0 or 0.4.1 without passing `provider: "anthropic"`. Anthropic now sends a field named `output_tokens_details`, which those versions took as proof of an OpenAI response. They recorded the provider as `openai` and left the cache tokens out of `inputTokens`, with no error.

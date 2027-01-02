@@ -6,7 +6,7 @@
 
 **The same field name means different things at different LLM providers.** `input_tokens` from OpenAI includes cached tokens. `input_tokens` from Anthropic does not. Add them up as they are and your token counts are wrong.
 
-This library reads raw responses from **OpenAI, Anthropic, AWS Bedrock and Google Gemini** and returns one record whose counts mean the same thing for all four.
+This library reads raw responses from **OpenAI, Anthropic, AWS Bedrock and Google Gemini** and returns one record whose counts mean the same thing for all four. It also reads results from the **Vercel AI SDK** (versions 6 and 7).
 
 A request that reads 100,000 tokens from the prompt cache:
 
@@ -42,11 +42,13 @@ Found a response it gets wrong? [Open an issue](https://github.com/mizcausevic-d
 ## Install
 
 ```bash
-npm install -g agent-trace-normalizer@0.4.2   # CLI
-npm install agent-trace-normalizer@0.4.2      # library
+npm install -g agent-trace-normalizer@0.5.0   # CLI
+npm install agent-trace-normalizer@0.5.0      # library
 ```
 
 Requires Node ≥ 20.
+
+**Upgrading to 0.5.0.** Bare `inputTokens` and `outputTokens` are no longer taken as AWS Bedrock, because the Vercel AI SDK and other tools use the same names. Pass `--provider bedrock` if your Bedrock records hold nothing but the counts. See [CHANGELOG](CHANGELOG.md).
 
 **Upgrading to 0.4.2.** Versions 0.3.0 to 0.4.1 recorded current Anthropic responses as OpenAI and left out their cache tokens. Reprocess affected records from the raw responses. See [CHANGELOG](CHANGELOG.md).
 
@@ -75,6 +77,13 @@ const { usage: records, errors } = normalizeMany(mixedBatch, { model: "fallback"
 // records: one uniform usage object per response, ready to price or export
 ```
 
+With the Vercel AI SDK, normalize each step. A step is one model call, and it names its provider and model:
+
+```ts
+const result = await generateText({ model, prompt });
+const { usage: records, errors } = normalizeMany(result.steps);
+```
+
 See [examples/agent-inspect.md](examples/agent-inspect.md) for a worked recipe mapping `normalize()` output onto [AgentInspect](https://github.com/rajudandigam/agent-inspect)'s token-usage shape, including the Anthropic cache-heavy example where inclusive-vs-exclusive input counting is visible in the numbers.
 
 ## Supported shapes
@@ -85,8 +94,9 @@ See [examples/agent-inspect.md](examples/agent-inspect.md) for a worked recipe m
 | OpenAI (Responses API / Agents SDK) | `object: "response"`, or `input_tokens_details` / `output_tokens_details.reasoning_tokens` present, + `usage.input_tokens` / `output_tokens` | same |
 | Anthropic | `type: "message"`, or `cache_read_input_tokens` / `cache_creation_input_tokens` / `output_tokens_details.thinking_tokens` present, + `usage.input_tokens` / `output_tokens` | same, plus compaction entries in `usage.iterations` |
 | Anthropic stream start | `type: "message_start"` with the message nested under `message` | `message.usage` |
-| AWS Bedrock | `usage.inputTokens` + `outputTokens` (camelCase) | same; model via `modelId` or `--model` |
+| AWS Bedrock | `usage.inputTokens` + `outputTokens`, plus evidence of Bedrock: `output.message`, `metrics.latencyMs`, `$metadata`, `cacheWriteInputTokens`, `cacheDetails`, or a Bedrock model id such as `anthropic.claude-...` | same; model via `modelId` or `--model` |
 | Google Gemini | `usageMetadata` | prompt plus tool prompts / candidates plus thoughts, model via `modelVersion` |
+| Vercel AI SDK 6 and 7 | `usage.inputTokenDetails` | `usage`, provider via `model.provider`, model via `response.modelId` |
 
 Token counts must be nonnegative safe integers. A `null` field is treated as absent. Invalid counts, inconsistent breakdowns and unsafe sums reject the record. Gemini usage follows [Google's total definition](https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/rest/v1/GenerateContentResponse). When present, the reported total must agree. Model and operation labels must be nonblank, at most 512 UTF-16 code units, and free of control, formatting and line separator characters. CLI forced output replaces a regular file atomically in a trusted directory and refuses symlinks.
 
@@ -96,6 +106,11 @@ Anthropic's Messages API and OpenAI's Responses/Agents usage share the names `in
 
 ### Limits
 
+- **Vercel AI SDK 5.** Its `inputTokens` includes cached tokens for some providers and leaves them out for Anthropic, and the result does not say which, so it is rejected. So is a provider package made for SDK 5 when a newer SDK runs it. Normalize the provider's own response instead. SDK 5 keeps it in `step.response.body` for `generateText`, but not for streams.
+- **Vercel AI SDK results with several steps.** Normalize each entry in `steps`. The top-level `usage` covers the last step in SDK 6 and all steps in SDK 7.
+- **Vercel AI SDK without steps.** `generateObject` results do not name the provider. Add it: `normalize({ ...result, usage: result.usage, model: { provider, modelId } })`.
+- **Vercel AI SDK zeros.** Some SDK providers write 0 for a count the provider did not report. This library cannot tell the two apart.
+- **APIs that copy OpenAI's format.** Their own responses are recorded with provider `openai`, because the response does not say who sent it. A response whose `total_tokens` is not input plus output is rejected: some of these APIs count reasoning outside the output. The Vercel AI SDK names the provider package it used, which can also be a gateway.
 - **Anthropic compaction.** The top-level counts leave out compaction, so its tokens are added from `usage.iterations`, as [Anthropic's docs](https://platform.claude.com/docs/en/build-with-claude/compaction-threshold#understanding-usage) describe.
 - **Anthropic responses billed to two models.** An advisor call or a server-side fallback can bill a second model in the same response. One record holds one model, so these are rejected. To record them, normalize each entry on its own: `normalize({ type: "message", model: entry.model ?? response.model, usage: entry })`.
 - **Anthropic streams.** The `message_start` event reports the output count at the start of the stream, not the final one. Use the final message from the SDK, or the counts in the last `message_delta`, for billing.

@@ -32,7 +32,7 @@ const has = (o: Record<string, unknown> | undefined, key: string): boolean =>
 export interface Adapter {
   id: ProviderId;
   /** True when this adapter recognizes the response shape. */
-  detect(r: RawResponse): boolean;
+  detect(r: RawResponse, opts?: NormalizeOptions): boolean;
   /** Extract usage; returns undefined if required fields are missing. */
   extract(r: RawResponse, opts: NormalizeOptions): NormalizedUsage | undefined;
 }
@@ -93,11 +93,17 @@ export const openai: Adapter = {
     const output = num(u.completion_tokens) ?? num(u.output_tokens);
     // Chat Completions nests these under prompt/completion_tokens_details;
     // the Responses API nests them under input/output_tokens_details.
+    // DeepSeek reports cache reads in a field of its own, also in the input total.
     const inputDetails = obj(u.prompt_tokens_details) ?? obj(u.input_tokens_details);
     const outputDetails = obj(u.completion_tokens_details) ?? obj(u.output_tokens_details);
+    // Some APIs that copy this format leave reasoning tokens out of the output count but not the total.
+    const total = num(u.total_tokens);
+    if (total !== undefined && input !== undefined && output !== undefined && total !== input + output) {
+      throw new Error("total_tokens is not input plus output, so a count is missing or outside both");
+    }
     return build("openai", "openai", str(r.model), input, output, opts, {
       // Reads and writes do not overlap, and both are already in the input total.
-      cacheReadTokens: num(inputDetails?.cached_tokens),
+      cacheReadTokens: num(inputDetails?.cached_tokens) ?? num(u.prompt_cache_hit_tokens),
       cacheWriteTokens: num(inputDetails?.cache_write_tokens),
       reasoningTokens: num(outputDetails?.reasoning_tokens)
     });
@@ -206,14 +212,39 @@ export const anthropic: Adapter = {
   }
 };
 
+/** True for count names that the Vercel AI SDK writes and Bedrock does not. */
+const isAiSdkUsage = (u: Record<string, unknown> | undefined): boolean =>
+  ["inputTokenDetails", "outputTokenDetails", "cachedInputTokens", "reasoningTokens"].some((key) => has(u, key));
+
+// An ARN, or a Bedrock model id: an optional region group, then the vendor.
+const BEDROCK_MODEL =
+  /^(arn:aws[a-z-]*:bedrock:|((us|us-gov|eu|ap|apac|jp|au|ca|global)\.)?(ai21|amazon|anthropic|cohere|deepseek|google|meta|minimax|mistral|moonshot|moonshotai|nvidia|openai|qwen|writer|zai)\.[a-z])/;
+
 export const bedrock: Adapter = {
   id: "bedrock",
-  detect: (r) => {
+  detect: (r, opts) => {
     const u = obj(r.usage);
-    return has(u, "inputTokens") && has(u, "outputTokens");
+    // Other tools use inputTokens and outputTokens too, the Vercel AI SDK among
+    // them, so this needs evidence that only Bedrock gives.
+    if (!has(u, "inputTokens") || !has(u, "outputTokens") || isAiSdkUsage(u)) return false;
+    return (
+      has(u, "cacheWriteInputTokens") ||
+      has(u, "cacheDetails") ||
+      has(r, "$metadata") ||
+      has(obj(r.metrics), "latencyMs") ||
+      has(obj(r.output), "message") ||
+      [r.modelId, r.model, opts?.model].some((m) => typeof m === "string" && BEDROCK_MODEL.test(m))
+    );
   },
   extract: (r, opts) => {
     const u = obj(r.usage) ?? {};
+    if (isAiSdkUsage(u)) {
+      throw new Error("this is AI SDK usage, not a Bedrock response; leave out the provider option");
+    }
+    // Bedrock has no such field. Tools that report Claude usage in camelCase do.
+    if (has(u, "cacheCreationInputTokens")) {
+      throw new Error("cacheCreationInputTokens is not a Bedrock field; normalize the provider's own response instead");
+    }
     const rawInput = num(u.inputTokens);
     const cacheRead = num(u.cacheReadInputTokens);
     const cacheWrite = num(u.cacheWriteInputTokens);
@@ -270,5 +301,100 @@ export const gemini: Adapter = {
   }
 };
 
+/** AI SDK provider names, by prefix, and the OpenTelemetry name for each. */
+const AI_SDK_PROVIDERS: Array<[string, string]> = [
+  ["amazon-bedrock", "aws.bedrock"],
+  ["bedrock", "aws.bedrock"],
+  ["bedrock-mantle", "aws.bedrock"],
+  ["azure.chat", "azure.ai.openai"],
+  ["azure.completion", "azure.ai.openai"],
+  ["azure.responses", "azure.ai.openai"],
+  ["google.generative-ai", "gcp.gemini"],
+  ["google.vertex", "gcp.vertex_ai"],
+  ["googleVertex", "gcp.vertex_ai"],
+  ["vertex", "gcp.vertex_ai"],
+  ["mistral", "mistral"],
+  ["xai", "x_ai"],
+  ["anthropic", "anthropic"],
+  ["cohere", "cohere"],
+  ["deepseek", "deepseek"],
+  ["groq", "groq"],
+  ["openai", "openai"],
+  ["perplexity", "perplexity"]
+];
+
+/** The OpenTelemetry name, or the SDK's own name when there is no known match. */
+function aiSdkProvider(name: string): string {
+  return AI_SDK_PROVIDERS.find(([prefix]) => name === prefix || name.startsWith(`${prefix}.`))?.[1] ?? name;
+}
+
+/**
+ * A generateText result keeps one entry per model call in `steps`. What its own
+ * `usage` covers changed between SDK versions: the last step in 6, all steps in 7.
+ */
+function aiSdkStep(r: RawResponse): Record<string, unknown> {
+  if (!Array.isArray(r.steps) || r.steps.length === 0) return r;
+  if (r.steps.length > 1) {
+    throw new Error("AI SDK result has more than one step; normalize each entry in steps");
+  }
+  return obj(r.steps[0]) ?? r;
+}
+
+export const aiSdk: Adapter = {
+  id: "ai-sdk",
+  detect: (r) => {
+    const steps: unknown[] = Array.isArray(r.steps) ? r.steps : [];
+    return isAiSdkUsage(obj(r.usage)) || steps.some((step) => isAiSdkUsage(obj(obj(step)?.usage)));
+  },
+  extract: (r, opts) => {
+    const step = aiSdkStep(r);
+    const u = obj(step.usage) ?? {};
+    const details = obj(u.inputTokenDetails);
+    const outputDetails = obj(u.outputTokenDetails);
+    const raw = obj(u.raw);
+    const input = num(u.inputTokens);
+    const output = num(u.outputTokens);
+    if (input === undefined || output === undefined) return undefined;
+    // SDK 5, and SDK 5 provider packages under a newer SDK, count cached tokens
+    // in inputTokens for some providers but not for others (Anthropic). Only
+    // noCacheTokens settles it, and those versions do not set it.
+    const uncached = num(details?.noCacheTokens);
+    if (uncached === undefined) {
+      throw new Error(
+        "usage without noCacheTokens (as in AI SDK 5) does not say whether inputTokens includes cached tokens; normalize the provider's own response instead"
+      );
+    }
+    const counts: AnthropicCounts = {
+      input: uncached, output, cacheRead: num(details?.cacheReadTokens), cacheWrite: num(details?.cacheWriteTokens)
+    };
+    if (uncached + (counts.cacheRead ?? 0) + (counts.cacheWrite ?? 0) !== input) {
+      throw new Error("AI SDK inputTokenDetails disagree with inputTokens");
+    }
+    const total = num(u.totalTokens);
+    if (total !== undefined && total !== input + output) {
+      throw new Error("AI SDK usage details disagree with totalTokens");
+    }
+    // Some versions of the Google provider leave tool prompt tokens out.
+    const googleTotal = num(raw?.totalTokenCount) ?? (has(raw, "total_input_tokens") ? num(raw?.total_tokens) : undefined);
+    if (googleTotal !== undefined && googleTotal !== input + output) {
+      throw new Error("the AI SDK left out tokens that Google counted; normalize the provider's own response instead");
+    }
+    const provider = str(obj(step.model)?.provider);
+    if (provider === undefined) {
+      throw new Error("AI SDK result does not name its provider; normalize a step, or add model: { provider, modelId }");
+    }
+    // The model that answered, then the one that was asked for.
+    const model = str(obj(step.response)?.modelId) ?? str(obj(step.model)?.modelId);
+    // For Anthropic compaction the SDK leaves out the cache tokens, so count it from the raw usage.
+    const rawCounts = raw && Array.isArray(raw.iterations) && raw.iterations.length > 0 ? anthropicCounts(raw) : undefined;
+    const c = rawCounts ? withIterations(rawCounts, raw?.iterations, model ?? str(opts.model)) : counts;
+    return build("ai-sdk", aiSdkProvider(provider), model, c.input + (c.cacheRead ?? 0) + (c.cacheWrite ?? 0), c.output, opts, {
+      cacheReadTokens: c.cacheRead,
+      cacheWriteTokens: c.cacheWrite,
+      reasoningTokens: num(outputDetails?.reasoningTokens)
+    });
+  }
+};
+
 // Order does not matter: a response that more than one adapter detects is rejected.
-export const adapters: Adapter[] = [anthropic, bedrock, gemini, openai];
+export const adapters: Adapter[] = [aiSdk, anthropic, bedrock, gemini, openai];

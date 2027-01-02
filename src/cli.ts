@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import { normalizeMany } from "./normalize.js";
 import type { NormalizeOptions, ProviderId, RawResponse } from "./types.js";
 
-const PROVIDERS: ProviderId[] = ["openai", "anthropic", "bedrock", "gemini"];
+const PROVIDERS: ProviderId[] = ["openai", "anthropic", "bedrock", "gemini", "ai-sdk"];
 
 // Comfortably above real provider capture logs, well under V8's ~512MB
 // string ceiling. A capacity ceiling for the operator's own input file,
@@ -100,10 +100,10 @@ Usage:
   agent-normalize <responses.json|.jsonl> [options]
 
 Input: a JSON array, single object, or JSONL of raw provider responses
-(OpenAI / Anthropic / AWS Bedrock / Google Gemini).
+(OpenAI / Anthropic / AWS Bedrock / Google Gemini), or Vercel AI SDK steps.
 
 Options:
-  --provider <id>   Force an adapter: openai | anthropic | bedrock | gemini
+  --provider <id>   Force an adapter: openai | anthropic | bedrock | gemini | ai-sdk
   --model <id>      Fallback model id when the response omits it (e.g. Bedrock)
   --out <file>      Write normalized usage JSON to a file (default: stdout)
   --force           Allow --out to overwrite an existing file
